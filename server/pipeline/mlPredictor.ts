@@ -25,20 +25,57 @@ export interface Candidate30merInput {
 export interface MlPredictionItem {
   id: string;
   randomForestScore: number | null;
+  xgboostScore: number | null;
+  lightgbmScore: number | null;
+  ensembleScore: number | null;
   status: string;
 }
 
 export interface MlPredictionBatchResult {
   success: boolean;
   model: string;
-  scores: Map<string, number | null>;
+  models?: {
+    randomForest?: string;
+    xgboost?: string;
+    lightgbm?: string;
+  };
+  scores: Map<string, number | null>; // Primary Random Forest score for backward compatibility
+  xgboostScores: Map<string, number | null>;
+  lightgbmScores: Map<string, number | null>;
+  ensembleScores: Map<string, number | null>;
   details: MlPredictionItem[];
   error?: string;
   inferenceTimeMs: number;
 }
 
 /**
- * Executes asynchronous batch inference for gRNA 30-mers using the Random Forest model.
+ * Creates empty fallback maps and details with null scores for all inputs.
+ */
+function createFallbackBatch(inputs: Candidate30merInput[], status: string) {
+  const rfMap = new Map<string, number | null>();
+  const xgbMap = new Map<string, number | null>();
+  const lgbMap = new Map<string, number | null>();
+  const ensMap = new Map<string, number | null>();
+  const details: MlPredictionItem[] = inputs.map((item) => {
+    rfMap.set(item.id, null);
+    xgbMap.set(item.id, null);
+    lgbMap.set(item.id, null);
+    ensMap.set(item.id, null);
+    return {
+      id: item.id,
+      randomForestScore: null,
+      xgboostScore: null,
+      lightgbmScore: null,
+      ensembleScore: null,
+      status,
+    };
+  });
+  return { rfMap, xgbMap, lgbMap, ensMap, details };
+}
+
+/**
+ * Executes asynchronous batch inference for gRNA 30-mers using multi-model
+ * architecture (Random Forest, XGBoost, LightGBM).
  *
  * - Non-blocking: Uses child_process.spawn and promises
  * - Enforces timeout: Terminates subprocess if execution exceeds timeoutMs
@@ -58,6 +95,9 @@ export async function predictRandomForestScores(
       success: true,
       model: "random_forest_efficiency_v1.joblib",
       scores: new Map(),
+      xgboostScores: new Map(),
+      lightgbmScores: new Map(),
+      ensembleScores: new Map(),
       details: [],
       inferenceTimeMs: 0,
     };
@@ -80,17 +120,16 @@ export async function predictRandomForestScores(
         child.kill();
         const duration = Date.now() - startTime;
         console.warn(`[ML Predictor] Python subprocess timed out after ${timeoutMs}ms`);
-        const fallbackMap = new Map<string, number | null>();
-        const fallbackDetails: MlPredictionItem[] = inputs.map((item) => {
-          fallbackMap.set(item.id, null);
-          return { id: item.id, randomForestScore: null, status: "timeout" };
-        });
+        const fallback = createFallbackBatch(inputs, "timeout");
 
         resolve({
           success: false,
           model: "random_forest_efficiency_v1.joblib",
-          scores: fallbackMap,
-          details: fallbackDetails,
+          scores: fallback.rfMap,
+          xgboostScores: fallback.xgbMap,
+          lightgbmScores: fallback.lgbMap,
+          ensembleScores: fallback.ensMap,
+          details: fallback.details,
           error: `Execution timed out after ${timeoutMs}ms`,
           inferenceTimeMs: duration,
         });
@@ -112,17 +151,16 @@ export async function predictRandomForestScores(
         const duration = Date.now() - startTime;
         console.warn(`[ML Predictor] Failed to spawn Python process (${pythonBin}):`, err.message);
 
-        const fallbackMap = new Map<string, number | null>();
-        const fallbackDetails: MlPredictionItem[] = inputs.map((item) => {
-          fallbackMap.set(item.id, null);
-          return { id: item.id, randomForestScore: null, status: "spawn_error" };
-        });
+        const fallback = createFallbackBatch(inputs, "spawn_error");
 
         resolve({
           success: false,
           model: "random_forest_efficiency_v1.joblib",
-          scores: fallbackMap,
-          details: fallbackDetails,
+          scores: fallback.rfMap,
+          xgboostScores: fallback.xgbMap,
+          lightgbmScores: fallback.lgbMap,
+          ensembleScores: fallback.ensMap,
+          details: fallback.details,
           error: `Spawn error: ${err.message}`,
           inferenceTimeMs: duration,
         });
@@ -137,17 +175,16 @@ export async function predictRandomForestScores(
 
         if (code !== 0) {
           console.warn(`[ML Predictor] Python process exited with code ${code}. Stderr: ${stderrBuffer.trim()}`);
-          const fallbackMap = new Map<string, number | null>();
-          const fallbackDetails: MlPredictionItem[] = inputs.map((item) => {
-            fallbackMap.set(item.id, null);
-            return { id: item.id, randomForestScore: null, status: `exit_code_${code}` };
-          });
+          const fallback = createFallbackBatch(inputs, `exit_code_${code}`);
 
           resolve({
             success: false,
             model: "random_forest_efficiency_v1.joblib",
-            scores: fallbackMap,
-            details: fallbackDetails,
+            scores: fallback.rfMap,
+            xgboostScores: fallback.xgbMap,
+            lightgbmScores: fallback.lgbMap,
+            ensembleScores: fallback.ensMap,
+            details: fallback.details,
             error: stderrBuffer.trim() || `Process exited with code ${code}`,
             inferenceTimeMs: duration,
           });
@@ -161,13 +198,28 @@ export async function predictRandomForestScores(
           }
 
           const scoreMap = new Map<string, number | null>();
+          const xgbMap = new Map<string, number | null>();
+          const lgbMap = new Map<string, number | null>();
+          const ensMap = new Map<string, number | null>();
           const details: MlPredictionItem[] = [];
 
           for (const item of parsed.predictions) {
-            scoreMap.set(item.id, item.randomForestScore ?? null);
+            const rf = item.randomForestScore ?? null;
+            const xgb = item.xgboostScore ?? null;
+            const lgb = item.lightgbmScore ?? null;
+            const ens = item.ensembleScore ?? null;
+
+            scoreMap.set(item.id, rf);
+            xgbMap.set(item.id, xgb);
+            lgbMap.set(item.id, lgb);
+            ensMap.set(item.id, ens);
+
             details.push({
               id: item.id,
-              randomForestScore: item.randomForestScore ?? null,
+              randomForestScore: rf,
+              xgboostScore: xgb,
+              lightgbmScore: lgb,
+              ensembleScore: ens,
               status: item.status || "ok",
             });
           }
@@ -175,23 +227,26 @@ export async function predictRandomForestScores(
           resolve({
             success: true,
             model: parsed.model || "random_forest_efficiency_v1.joblib",
+            models: parsed.models,
             scores: scoreMap,
+            xgboostScores: xgbMap,
+            lightgbmScores: lgbMap,
+            ensembleScores: ensMap,
             details,
             inferenceTimeMs: duration,
           });
         } catch (parseErr) {
           console.warn("[ML Predictor] Failed to parse Python stdout JSON:", parseErr, stdoutBuffer);
-          const fallbackMap = new Map<string, number | null>();
-          const fallbackDetails: MlPredictionItem[] = inputs.map((item) => {
-            fallbackMap.set(item.id, null);
-            return { id: item.id, randomForestScore: null, status: "json_parse_error" };
-          });
+          const fallback = createFallbackBatch(inputs, "json_parse_error");
 
           resolve({
             success: false,
             model: "random_forest_efficiency_v1.joblib",
-            scores: fallbackMap,
-            details: fallbackDetails,
+            scores: fallback.rfMap,
+            xgboostScores: fallback.xgbMap,
+            lightgbmScores: fallback.lgbMap,
+            ensembleScores: fallback.ensMap,
+            details: fallback.details,
             error: (parseErr as Error).message,
             inferenceTimeMs: duration,
           });
@@ -211,6 +266,9 @@ export async function predictRandomForestScores(
           success: false,
           model: "random_forest_efficiency_v1.joblib",
           scores: new Map(),
+          xgboostScores: new Map(),
+          lightgbmScores: new Map(),
+          ensembleScores: new Map(),
           details: [],
           error: (writeErr as Error).message,
           inferenceTimeMs: Date.now() - startTime,
@@ -219,3 +277,5 @@ export async function predictRandomForestScores(
     }
   });
 }
+
+export const predictMultiModelScores = predictRandomForestScores;

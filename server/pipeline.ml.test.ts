@@ -282,5 +282,102 @@ print(json.dumps(max_diffs))
     expect(c.mlStatus).toBe("incomplete_context");
     expect(c.randomForestScore).toBeNull();
   });
+
+  // ── 9. Phase 1: Genuine Multi-Model Inference (RF, XGBoost, LightGBM) ──
+  it("loads and reports operational models (Random Forest, XGBoost, LightGBM) in multi-model runner", async () => {
+    const inputs: Candidate30merInput[] = [
+      { id: "cand_01", sequence30: "AAAACTGTGAGTGTGGGACCTGCTGGGGGC" },
+    ];
+
+    const result = await predictRandomForestScores(inputs);
+    expect(result.success).toBe(true);
+    expect(result.models).toBeDefined();
+    expect(result.models?.randomForest).toBe("random_forest_efficiency_v1.joblib");
+    expect(result.models?.xgboost).toBe("xgboost_efficiency_v1.joblib");
+    expect(result.models?.lightgbm).toBe("lightgbm_efficiency_v1.joblib");
+  });
+
+  it("computes distinct genuine predictions for RF, XGBoost, LightGBM and unweighted ensemble on valid 30-mers", async () => {
+    const inputs: Candidate30merInput[] = [
+      { id: "guide_a", sequence30: "AAAACTGTGAGTGTGGGACCTGCTGGGGGC" },
+      { id: "guide_b", sequence30: "AAAAGTTCTAGCCGTCAGGGTAAGCGGTTT" },
+    ];
+
+    const result = await predictRandomForestScores(inputs);
+    expect(result.success).toBe(true);
+
+    const a = result.details.find((d) => d.id === "guide_a");
+    expect(a).toBeDefined();
+    expect(a?.status).toBe("ok");
+
+    // All scores must be genuine numbers in [0.0, 1.0]
+    expect(typeof a?.randomForestScore).toBe("number");
+    expect(typeof a?.xgboostScore).toBe("number");
+    expect(typeof a?.lightgbmScore).toBe("number");
+    expect(typeof a?.ensembleScore).toBe("number");
+
+    expect(a!.randomForestScore!).toBeGreaterThanOrEqual(0.0);
+    expect(a!.randomForestScore!).toBeLessThanOrEqual(1.0);
+    expect(a!.xgboostScore!).toBeGreaterThanOrEqual(0.0);
+    expect(a!.xgboostScore!).toBeLessThanOrEqual(1.0);
+    expect(a!.lightgbmScore!).toBeGreaterThanOrEqual(0.0);
+    expect(a!.lightgbmScore!).toBeLessThanOrEqual(1.0);
+
+    // Verify ensemble is genuine unweighted mean of individual models (not synthetic meta-model)
+    const expectedMean = (a!.randomForestScore! + a!.xgboostScore! + a!.lightgbmScore!) / 3;
+    expect(Math.abs(a!.ensembleScore! - expectedMean)).toBeLessThan(0.0001);
+
+    // Verify separate scores in maps
+    expect(result.scores.get("guide_a")).toBe(a?.randomForestScore);
+    expect(result.xgboostScores.get("guide_a")).toBe(a?.xgboostScore);
+    expect(result.lightgbmScores.get("guide_a")).toBe(a?.lightgbmScore);
+    expect(result.ensembleScores.get("guide_a")).toBe(a?.ensembleScore);
+  });
+
+  it("preserves NULL for invalid length, non-canonical bases, and missing context across all models", async () => {
+    const inputs: Candidate30merInput[] = [
+      { id: "too_short", sequence30: "AAAACTGTG" },
+      { id: "has_N", sequence30: "AAAACTGTGAGTGTGGGACCTGCTGGGGGN" },
+    ];
+
+    const result = await predictRandomForestScores(inputs);
+    expect(result.success).toBe(true);
+
+    for (const item of result.details) {
+      expect(item.randomForestScore).toBeNull();
+      expect(item.xgboostScore).toBeNull();
+      expect(item.lightgbmScore).toBeNull();
+      expect(item.ensembleScore).toBeNull();
+      expect(item.status).not.toBe("ok");
+    }
+
+    expect(result.scores.get("too_short")).toBeNull();
+    expect(result.xgboostScores.get("too_short")).toBeNull();
+    expect(result.lightgbmScores.get("too_short")).toBeNull();
+    expect(result.ensembleScores.get("too_short")).toBeNull();
+  });
+
+  it("handles subprocess failure gracefully by assigning NULL to all models without crashing", async () => {
+    const inputs: Candidate30merInput[] = [
+      { id: "fail_cand", sequence30: "AAAACTGTGAGTGTGGGACCTGCTGGGGGC" },
+    ];
+
+    const result = await predictRandomForestScores(inputs, {
+      pythonPath: "non_existent_binary_for_testing",
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.scores.get("fail_cand")).toBeNull();
+    expect(result.xgboostScores.get("fail_cand")).toBeNull();
+    expect(result.lightgbmScores.get("fail_cand")).toBeNull();
+    expect(result.ensembleScores.get("fail_cand")).toBeNull();
+
+    const d = result.details[0];
+    expect(d.randomForestScore).toBeNull();
+    expect(d.xgboostScore).toBeNull();
+    expect(d.lightgbmScore).toBeNull();
+    expect(d.ensembleScore).toBeNull();
+    expect(d.status).toBe("spawn_error");
+  });
 });
 

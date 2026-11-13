@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """
-TargetX — Random Forest On-Target Efficiency Inference Runner
-Phase 3 Step 3B: Controlled ML Inference Adapter
+TargetX — Multi-Model On-Target Efficiency Inference Runner
+Phase 1: Controlled Multi-Model ML Inference Adapter (RF, XGBoost, LightGBM)
 
-Loads `models/random_forest_efficiency_v1.joblib` and computes on-target
-cleavage efficiency predictions (Azimuth 2.0 surrogate) on valid 30-mers.
+Loads and executes batch inference for verified models sharing the 128-dim
+biological feature encoder trained on Doench et al. (2016) Azimuth Rule Set 2:
+1. Random Forest (models/random_forest_efficiency_v1.joblib)
+2. XGBoost / Gradient Boosting (models/xgboost_efficiency_v1.joblib)
+3. LightGBM (models/lightgbm_efficiency_v1.joblib)
 
 Input: JSON via stdin:
 [
@@ -15,8 +18,20 @@ Output: JSON via stdout:
 {
   "status": "success",
   "model": "random_forest_efficiency_v1.joblib",
+  "models": {
+    "randomForest": "random_forest_efficiency_v1.joblib",
+    "xgboost": "xgboost_efficiency_v1.joblib",
+    "lightgbm": "lightgbm_efficiency_v1.joblib"
+  },
   "predictions": [
-    { "id": "gRNA_01", "randomForestScore": 0.4580757, "status": "ok" }
+    {
+      "id": "gRNA_01",
+      "randomForestScore": 0.458076,
+      "xgboostScore": 0.485124,
+      "lightgbmScore": 0.462310,
+      "ensembleScore": 0.468503,
+      "status": "ok"
+    }
   ]
 }
 """
@@ -24,12 +39,20 @@ Output: JSON via stdout:
 import sys
 import os
 import json
+import warnings
 import numpy as np
+
+# Suppress sklearn feature names warnings for models fitted with feature names
+warnings.filterwarnings("ignore", category=UserWarning)
 
 # Resolve base directories
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
-MODEL_PATH = os.path.join(PROJECT_ROOT, "models", "random_forest_efficiency_v1.joblib")
+MODELS_DIR = os.path.join(PROJECT_ROOT, "models")
+
+RF_MODEL_PATH = os.path.join(MODELS_DIR, "random_forest_efficiency_v1.joblib")
+XGB_MODEL_PATH = os.path.join(MODELS_DIR, "xgboost_efficiency_v1.joblib")
+LGB_MODEL_PATH = os.path.join(MODELS_DIR, "lightgbm_efficiency_v1.joblib")
 
 CANONICAL_BASES = set("ACGT")
 
@@ -82,6 +105,45 @@ def validate_30mer(seq):
         return False, f"invalid_bases_{''.join(sorted(invalid_chars))}"
     return True, s
 
+def load_models():
+    """Loads all compatible 128-feature models with error isolation."""
+    import joblib
+
+    models = {}
+    model_names = {}
+
+    # 1. Random Forest
+    if os.path.exists(RF_MODEL_PATH):
+        try:
+            rf = joblib.load(RF_MODEL_PATH)
+            if getattr(rf, "n_features_in_", None) == 128:
+                models["randomForest"] = rf
+                model_names["randomForest"] = "random_forest_efficiency_v1.joblib"
+        except Exception:
+            pass
+
+    # 2. XGBoost / Gradient Boosting
+    if os.path.exists(XGB_MODEL_PATH):
+        try:
+            xgb = joblib.load(XGB_MODEL_PATH)
+            if getattr(xgb, "n_features_in_", None) == 128:
+                models["xgboost"] = xgb
+                model_names["xgboost"] = "xgboost_efficiency_v1.joblib"
+        except Exception:
+            pass
+
+    # 3. LightGBM
+    if os.path.exists(LGB_MODEL_PATH):
+        try:
+            lgb = joblib.load(LGB_MODEL_PATH)
+            if getattr(lgb, "n_features_in_", None) == 128:
+                models["lightgbm"] = lgb
+                model_names["lightgbm"] = "lightgbm_efficiency_v1.joblib"
+        except Exception:
+            pass
+
+    return models, model_names
+
 def main():
     try:
         raw_input = sys.stdin.read()
@@ -94,21 +156,11 @@ def main():
             print(json.dumps({"status": "error", "message": "payload_must_be_list"}))
             sys.exit(0)
 
-        if not os.path.exists(MODEL_PATH):
+        models, model_names = load_models()
+        if not models:
             print(json.dumps({
                 "status": "error",
-                "message": f"model_artifact_not_found: {MODEL_PATH}"
-            }))
-            sys.exit(0)
-
-        # Lazy load joblib to minimize overhead if input is invalid
-        import joblib
-        rf_model = joblib.load(MODEL_PATH)
-
-        if getattr(rf_model, "n_features_in_", None) != 128:
-            print(json.dumps({
-                "status": "error",
-                "message": f"unexpected_feature_dimension: {getattr(rf_model, 'n_features_in_', None)}"
+                "message": f"no_compatible_models_loaded from {MODELS_DIR}"
             }))
             sys.exit(0)
 
@@ -124,6 +176,9 @@ def main():
                 results.append({
                     "id": cand_id,
                     "randomForestScore": None,
+                    "xgboostScore": None,
+                    "lightgbmScore": None,
+                    "ensembleScore": None,
                     "status": "missing_sequence"
                 })
                 continue
@@ -133,6 +188,9 @@ def main():
                 results.append({
                     "id": cand_id,
                     "randomForestScore": None,
+                    "xgboostScore": None,
+                    "lightgbmScore": None,
+                    "ensembleScore": None,
                     "status": validated_seq
                 })
                 continue
@@ -143,26 +201,63 @@ def main():
             results.append({
                 "id": cand_id,
                 "randomForestScore": None,
+                "xgboostScore": None,
+                "lightgbmScore": None,
+                "ensembleScore": None,
                 "status": "pending"
             })
 
-        # Run batch prediction if there are valid candidates
+        # Run batch predictions across all loaded models
         if feature_list:
             X_batch = np.vstack(feature_list)
-            preds = rf_model.predict(X_batch)
+
+            preds_by_model = {}
+            for m_key, m_obj in models.items():
+                try:
+                    preds_by_model[m_key] = m_obj.predict(X_batch)
+                except Exception:
+                    preds_by_model[m_key] = None
 
             for i, result_idx in enumerate(valid_indices):
-                val = float(preds[i])
-                if np.isfinite(val):
-                    results[result_idx]["randomForestScore"] = round(val, 6)
-                    results[result_idx]["status"] = "ok"
-                else:
-                    results[result_idx]["randomForestScore"] = None
-                    results[result_idx]["status"] = "non_finite_output"
+                valid_scores = []
+
+                # Random Forest
+                rf_score = None
+                if "randomForest" in preds_by_model and preds_by_model["randomForest"] is not None:
+                    val = float(preds_by_model["randomForest"][i])
+                    if np.isfinite(val):
+                        rf_score = round(val, 6)
+                        valid_scores.append(rf_score)
+
+                # XGBoost
+                xgb_score = None
+                if "xgboost" in preds_by_model and preds_by_model["xgboost"] is not None:
+                    val = float(preds_by_model["xgboost"][i])
+                    if np.isfinite(val):
+                        xgb_score = round(val, 6)
+                        valid_scores.append(xgb_score)
+
+                # LightGBM
+                lgb_score = None
+                if "lightgbm" in preds_by_model and preds_by_model["lightgbm"] is not None:
+                    val = float(preds_by_model["lightgbm"][i])
+                    if np.isfinite(val):
+                        lgb_score = round(val, 6)
+                        valid_scores.append(lgb_score)
+
+                # Genuine arithmetic mean ensemble across operational models (no synthetic weights)
+                ens_score = round(float(np.mean(valid_scores)), 6) if valid_scores else None
+
+                results[result_idx]["randomForestScore"] = rf_score
+                results[result_idx]["xgboostScore"] = xgb_score
+                results[result_idx]["lightgbmScore"] = lgb_score
+                results[result_idx]["ensembleScore"] = ens_score
+                results[result_idx]["status"] = "ok" if valid_scores else "inference_failed"
 
         output = {
             "status": "success",
             "model": "random_forest_efficiency_v1.joblib",
+            "models": model_names,
             "predictions": results
         }
         print(json.dumps(output))

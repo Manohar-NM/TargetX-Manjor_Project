@@ -5,7 +5,7 @@ import {
   extractAndRankGrnaCandidates,
   ProcessedGrnaCandidate,
 } from "./dnaProcessor";
-import { predictRandomForestScores } from "./mlPredictor";
+import { predictRandomForestScores, MlPredictionBatchResult } from "./mlPredictor";
 
 /**
  * TargetX Backend Pipeline Stage Handler — Phase 2 Real DNA Processing
@@ -204,11 +204,17 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
     await updateStage(4, "running");
     await new Promise((r) => setTimeout(r, 500));
 
-    // Execute Random Forest ML inference for candidates with complete 30-mer context
+    // Execute Multi-Model ML inference (RF, XGBoost, LightGBM) for candidates with complete 30-mer context
     const candidatesWithContext = candidates.filter((c) => c.hasFullContext && c.sequence30);
-    let mlResults: { scores: Map<string, number | null>; success: boolean; error?: string } = {
-      scores: new Map(),
+    let mlResults: MlPredictionBatchResult = {
       success: false,
+      model: "random_forest_efficiency_v1.joblib",
+      scores: new Map(),
+      xgboostScores: new Map(),
+      lightgbmScores: new Map(),
+      ensembleScores: new Map(),
+      details: [],
+      inferenceTimeMs: 0,
     };
 
     if (candidatesWithContext.length > 0) {
@@ -218,27 +224,36 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
         );
       } catch (mlErr) {
         console.warn("[Pipeline Stage 5] ML predictor execution exception:", mlErr);
-        mlResults = { scores: new Map(), success: false, error: (mlErr as Error).message };
+        mlResults.error = (mlErr as Error).message;
       }
     }
 
-    // Attach ML prediction results to candidates without silent fallback
+    // Attach genuine ML prediction results to candidates without silent fallback to heuristics
     for (const cand of candidates) {
       if (cand.hasFullContext && cand.sequence30) {
-        if (mlResults.success && mlResults.scores.has(cand.guideName)) {
+        if (mlResults.success) {
           cand.randomForestScore = mlResults.scores.get(cand.guideName) ?? null;
+          cand.xgboostScore = mlResults.xgboostScores.get(cand.guideName) ?? null;
+          cand.lightgbmScore = mlResults.lightgbmScores.get(cand.guideName) ?? null;
+          cand.ensembleScore = mlResults.ensembleScores.get(cand.guideName) ?? null;
           cand.mlStatus = cand.randomForestScore !== null ? "ok" : "inference_failed";
         } else {
           cand.randomForestScore = null;
+          cand.xgboostScore = null;
+          cand.lightgbmScore = null;
+          cand.ensembleScore = null;
           cand.mlStatus = "inference_failed";
         }
       } else {
         cand.randomForestScore = null;
+        cand.xgboostScore = null;
+        cand.lightgbmScore = null;
+        cand.ensembleScore = null;
         cand.mlStatus = "incomplete_context";
       }
     }
 
-    // Save candidate records with real sequence-derived coordinates & features in DB
+    // Save candidate records with real sequence-derived coordinates & genuine model predictions in DB
     const savedCandidates = [];
     for (const cand of candidates) {
       const dbCandidate = await db.createGrnaCandidate({
@@ -252,10 +267,10 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
         strand: cand.strand,
         gcContent: cand.gcContent,
         scores: {
-          xgboostScore: cand.heuristicScore / 100,
-          lightgbmScore: cand.heuristicScore / 100,
-          randomForestScore: cand.randomForestScore, // ML Azimuth Surrogate: float in [0, 1] or null
-          ensembleScore: cand.heuristicScore / 100,
+          xgboostScore: cand.xgboostScore ?? null,
+          lightgbmScore: cand.lightgbmScore ?? null,
+          randomForestScore: cand.randomForestScore ?? null,
+          ensembleScore: cand.ensembleScore ?? null,
         },
         finalRank: cand.finalRank,
         confidence: cand.confidence,
@@ -283,20 +298,38 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
         ? (candidates.reduce((sum, c) => sum + c.heuristicScore, 0) / candidates.length).toFixed(1)
         : "N/A";
     const scoredMlCandidates = candidates.filter((c) => c.randomForestScore !== null);
-    const avgMlScore =
+    const avgRfScore =
       scoredMlCandidates.length > 0
         ? (scoredMlCandidates.reduce((sum, c) => sum + (c.randomForestScore ?? 0), 0) / scoredMlCandidates.length).toFixed(3)
         : "N/A";
+    const avgXgbScore =
+      scoredMlCandidates.length > 0
+        ? (scoredMlCandidates.reduce((sum, c) => sum + (c.xgboostScore ?? 0), 0) / scoredMlCandidates.length).toFixed(3)
+        : "N/A";
+    const avgLgbScore =
+      scoredMlCandidates.length > 0
+        ? (scoredMlCandidates.reduce((sum, c) => sum + (c.lightgbmScore ?? 0), 0) / scoredMlCandidates.length).toFixed(3)
+        : "N/A";
+    const avgEnsembleScore =
+      scoredMlCandidates.length > 0
+        ? (scoredMlCandidates.reduce((sum, c) => sum + (c.ensembleScore ?? 0), 0) / scoredMlCandidates.length).toFixed(3)
+        : "N/A";
 
-    const effSummary = `On-Target Efficiency analysis complete: Sequence Quality Heuristic (Mean: ${avgHeuristic}/100), ML Azimuth Surrogate (Mean: ${avgMlScore}, Scored: ${scoredMlCandidates.length}/${candidates.length} guides with complete 30-mer context).`;
+    const effSummary = `On-Target Efficiency analysis complete: Sequence Quality Heuristic (Mean: ${avgHeuristic}/100), Multi-Model ML Ensemble (RF: ${avgRfScore}, XGB: ${avgXgbScore}, LGB: ${avgLgbScore}, Ens: ${avgEnsembleScore}, Scored: ${scoredMlCandidates.length}/${candidates.length} guides with complete 30-mer context).`;
     await updateStage(4, "complete", effSummary, {
       candidateCount: candidates.length,
       averageHeuristicScore: avgHeuristic,
-      averageMlScore: avgMlScore,
+      averageMlScore: avgRfScore,
+      averageXgbScore: avgXgbScore,
+      averageLgbScore: avgLgbScore,
+      averageEnsembleScore: avgEnsembleScore,
       scoredMlCount: scoredMlCandidates.length,
       incompleteContextCount: candidates.length - scoredMlCandidates.length,
-      mlModelName: "RandomForestRegressor (Azimuth 2.0 Surrogate)",
-      mlArtifact: "models/random_forest_efficiency_v1.joblib",
+      mlModels: {
+        randomForest: "random_forest_efficiency_v1.joblib",
+        xgboost: "xgboost_efficiency_v1.joblib",
+        lightgbm: "lightgbm_efficiency_v1.joblib",
+      },
       mlStatus: mlResults.success ? "success" : "degraded",
     });
 

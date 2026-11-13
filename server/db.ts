@@ -276,10 +276,10 @@ export async function createGrnaCandidate(input: {
   gcContent: number;
   features?: Record<string, number>;
   scores?: {
-    xgboostScore?: number;
-    lightgbmScore?: number;
+    xgboostScore?: number | null;
+    lightgbmScore?: number | null;
     randomForestScore?: number | null;
-    ensembleScore?: number;
+    ensembleScore?: number | null;
   };
   finalRank?: number;
   confidence?: "high" | "medium" | "low";
@@ -303,10 +303,10 @@ export async function createGrnaCandidate(input: {
       strand: input.strand || "+",
       gcContent: input.gcContent,
       ...(input.features || {}),
-      xgboostScore: input.scores?.xgboostScore ?? 0,
-      lightgbmScore: input.scores?.lightgbmScore ?? 0,
+      xgboostScore: input.scores?.xgboostScore ?? null,
+      lightgbmScore: input.scores?.lightgbmScore ?? null,
       randomForestScore: input.scores?.randomForestScore ?? null,
-      ensembleScore: input.scores?.ensembleScore ?? 0,
+      ensembleScore: input.scores?.ensembleScore ?? null,
       finalRank: input.finalRank || 0,
       confidence: input.confidence || "medium",
       totalOfftargetSites: input.totalOfftargetSites ?? 0,

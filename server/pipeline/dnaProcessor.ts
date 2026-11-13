@@ -69,11 +69,28 @@ export interface ProcessedGrnaCandidate extends PamSiteMatch, GrnaFeatureVector 
   guideName: string;
   finalRank: number;
   /**
-   * ML On-Target Efficiency Score (Azimuth 2.0 Surrogate).
+   * ML On-Target Efficiency Score (Random Forest / Azimuth 2.0 Surrogate).
    * Continuous regression estimate in [0.0, 1.0].
    * Null if full 30-mer context is unavailable or if ML inference is unperformed/failed.
    */
   randomForestScore: number | null;
+  /**
+   * ML On-Target Efficiency Score (XGBoost / Gradient Boosting).
+   * Continuous regression estimate in [0.0, 1.0].
+   * Null if full 30-mer context is unavailable or if ML inference is unperformed/failed.
+   */
+  xgboostScore?: number | null;
+  /**
+   * ML On-Target Efficiency Score (LightGBM Regressor).
+   * Continuous regression estimate in [0.0, 1.0].
+   * Null if full 30-mer context is unavailable or if ML inference is unperformed/failed.
+   */
+  lightgbmScore?: number | null;
+  /**
+   * Multi-Model Ensemble Score (Unweighted arithmetic mean of verified ML models).
+   * Null if all model inferences failed or context is incomplete.
+   */
+  ensembleScore?: number | null;
   mlStatus: "ok" | "incomplete_context" | "inference_failed" | "unassessed";
   [key: string]: unknown;
 }
@@ -379,6 +396,9 @@ export function extractAndRankGrnaCandidates(seq: string): ProcessedGrnaCandidat
     guideName: `gRNA_${(index + 1).toString().padStart(2, "0")}`,
     finalRank: index + 1,
     randomForestScore: null,
+    xgboostScore: null,
+    lightgbmScore: null,
+    ensembleScore: null,
     mlStatus: c.hasFullContext ? ("unassessed" as const) : ("incomplete_context" as const),
   }));
 }
