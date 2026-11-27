@@ -1,0 +1,1 @@
+ALTER TABLE `grnaCandidates` ADD `deepSpCas9Score` double;

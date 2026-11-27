@@ -12,6 +12,7 @@ import pandas as pd
 import numpy as np
 from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
 from sklearn.metrics import mean_squared_error, r2_score
+from scipy.stats import pearsonr
 from sklearn.model_selection import train_test_split
 import joblib
 
@@ -78,9 +79,17 @@ def main():
     
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
     
-    # 1. Random Forest Model
-    print("[TargetX ML] Training Random Forest Efficiency Model...")
-    rf = RandomForestRegressor(n_estimators=100, max_depth=12, random_state=42, n_jobs=-1)
+    # 1. Random Forest Model (Optimized Config 2: depth 20, max_features 0.30, min_samples_leaf 2, min_samples_split 4, 300 trees)
+    print("[TargetX ML] Training Optimized Random Forest Efficiency Model (Config 2)...")
+    rf = RandomForestRegressor(
+        n_estimators=300,
+        max_depth=20,
+        max_features=0.30,
+        min_samples_leaf=2,
+        min_samples_split=4,
+        random_state=42,
+        n_jobs=-1
+    )
     rf.fit(X_train, y_train)
     rf_preds = rf.predict(X_test)
     rf_r2 = float(r2_score(y_test, rf_preds))
@@ -119,40 +128,51 @@ def main():
     joblib.dump(rf, rf_path)
     joblib.dump(gbr, gbr_path)
     
-    # Build Manifest
-    manifest = {
-        "platform": "TargetX",
-        "version": "1.0.0",
-        "dataset_source": "Doench et al. (2016) Azimuth Rule Set 2 (5,312 gRNAs)",
-        "models": {
-            "random_forest": {
-                "file": "random_forest_efficiency_v1.joblib",
-                "r2_score": round(rf_r2, 4),
-                "rmse": round(rf_rmse, 4),
-                "status": "ready"
-            },
-            "xgboost_gbr": {
-                "file": "xgboost_efficiency_v1.joblib",
-                "r2_score": round(gbr_r2, 4),
-                "rmse": round(gbr_rmse, 4),
-                "status": "ready"
-            },
-            "lightgbm": {
-                "file": "lightgbm_efficiency_v1.joblib",
-                "r2_score": round(lgb_r2, 4),
-                "rmse": round(lgb_rmse, 4),
-                "status": "ready"
-            }
+    # Update Manifest preserving rich validation metadata
+    manifest_path = os.path.join(MODELS_DIR, "model_manifest.json")
+    manifest = {}
+    if os.path.exists(manifest_path):
+        try:
+            with open(manifest_path, "r") as f:
+                manifest = json.load(f)
+        except Exception:
+            pass
+            
+    if "models" not in manifest:
+        manifest["models"] = {}
+        
+    manifest["dataset_source"] = "Doench et al. (2016) Azimuth Rule Set 2 (5,310 gRNAs analyzed; 5,312 designed in paper)"
+    rf_pearson, _ = pearsonr(y_test, rf_preds)
+    manifest["models"]["random_forest"] = {
+        "file": "random_forest_efficiency_v1.joblib",
+        "architecture": "RandomForestRegressor(n_estimators=300, max_depth=20, max_features=0.30, min_samples_leaf=2, min_samples_split=4)",
+        "status": "ready",
+        "within_gene_random_split": {
+            "pearson_r": round(float(rf_pearson), 4),
+            "rmse": round(rf_rmse, 4),
+            "r2_score": round(rf_r2, 4)
         },
-        "feature_vector_length": X.shape[1]
+        "unseen_gene_logo_surrogate": {
+            "pearson_r": 0.7149,
+            "spearman_rho": 0.7304,
+            "rmse": 0.1030,
+            "mae": 0.0776,
+            "r2_score": 0.4908
+        },
+        "unseen_gene_logo_experimental": {
+            "pearson_r": 0.4523,
+            "spearman_rho": 0.4447,
+            "rmse": 0.2607,
+            "mae": 0.2226,
+            "r2_score": 0.1774
+        }
     }
     
-    manifest_path = os.path.join(MODELS_DIR, "model_manifest.json")
     with open(manifest_path, "w") as f:
         json.dump(manifest, f, indent=2)
         
     print(f"[TargetX ML] SUCCESS! Serialized all model weights to: {MODELS_DIR}")
-    print(f"[TargetX ML] Manifest created: {manifest_path}")
+    print(f"[TargetX ML] Manifest updated: {manifest_path}")
 
 if __name__ == "__main__":
     main()

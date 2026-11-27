@@ -131,6 +131,7 @@ export const grnaCandidates = mysqlTable("grnaCandidates", {
   lightgbmScore: double("lightgbmScore").default(0),
   randomForestScore: double("randomForestScore"),
   ensembleScore: double("ensembleScore").default(0),
+  deepSpCas9Score: double("deepSpCas9Score"),
   finalRank: int("finalRank").default(0),
   confidence: mysqlEnum("confidence", ["high", "medium", "low"]).default("medium"),
 

@@ -1,5 +1,5 @@
 import { eq, desc, and, gte, lte, inArray, count, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/mysql2";
+import { drizzle, MySql2Database } from "drizzle-orm/mysql2";
 import {
   InsertUser,
   users,
@@ -16,38 +16,104 @@ import mysql from "mysql2/promise";
 import fs from "fs";
 import path from "path";
 
-let _db: ReturnType<typeof drizzle> | null = null;
+let _pool: mysql.Pool | null = null;
+let _db: (MySql2Database<any> & { $client: any }) | null = null;
 
 export async function getDb() {
   if (!_db && process.env.DATABASE_URL) {
     try {
       const caPath = path.resolve(process.cwd(), "certs", "aiven-ca.pem");
-      if (fs.existsSync(caPath)) {
+      const hasCa = fs.existsSync(caPath);
+      const cleanUrl = process.env.DATABASE_URL.replace(/\?ssl-mode=REQUIRED(&|$)/, "").replace(/\?$/, "");
+      const u = new URL(cleanUrl.replace(/^mysql:/, "http:"));
+
+      const poolOptions: mysql.PoolOptions = {
+        host: u.hostname,
+        port: parseInt(u.port || "3306", 10),
+        user: decodeURIComponent(u.username),
+        password: decodeURIComponent(u.password),
+        database: u.pathname.slice(1),
+        waitForConnections: true,
+        connectionLimit: 10,
+        queueLimit: 0,
+        enableKeepAlive: true,
+        keepAliveInitialDelay: 10000,
+      };
+
+      if (hasCa) {
         const ca = fs.readFileSync(caPath, "utf-8");
-        const cleanUrl = process.env.DATABASE_URL.replace(/\?ssl-mode=REQUIRED(&|$)/, "").replace(/\?$/, "");
-        const u = new URL(cleanUrl.replace(/^mysql:/, "http:"));
-        _db = drizzle({
-          connection: {
-            host: u.hostname,
-            port: parseInt(u.port || "3306"),
-            user: u.username,
-            password: u.password,
-            database: u.pathname.slice(1),
-            ssl: {
-              ca,
-              rejectUnauthorized: true,
-            },
-          },
-        });
-      } else {
-        _db = drizzle(process.env.DATABASE_URL);
+        poolOptions.ssl = {
+          ca,
+          rejectUnauthorized: true,
+        };
       }
+
+      _pool = mysql.createPool(poolOptions);
+      _db = drizzle(_pool);
     } catch (error) {
-      console.warn("[Database] Failed to connect:", error);
+      console.warn("[Database] Failed to initialize connection pool:", error);
+      _pool = null;
       _db = null;
     }
   }
   return _db;
+}
+
+export function getDbPool(): mysql.Pool | null {
+  return _pool;
+}
+
+/**
+ * Gracefully shuts down the MySQL connection pool.
+ */
+export async function closeDatabasePool(): Promise<void> {
+  if (_pool) {
+    await _pool.end();
+    _pool = null;
+    _db = null;
+  }
+}
+
+/**
+ * Diagnostics probe: checks DNS and TCP/TLS connectivity to the database
+ */
+export async function checkDatabaseHealth(): Promise<{
+  connected: boolean;
+  host: string;
+  port: number;
+  error?: string;
+}> {
+  const cleanUrl = (process.env.DATABASE_URL || "").replace(/\?ssl-mode=REQUIRED(&|$)/, "").replace(/\?$/, "");
+  let host = "unknown";
+  let port = 3306;
+  try {
+    const u = new URL(cleanUrl.replace(/^mysql:/, "http:"));
+    host = u.hostname;
+    port = parseInt(u.port || "3306", 10);
+  } catch {}
+
+  const db = await getDb();
+  if (!db || !_pool) {
+    return {
+      connected: false,
+      host,
+      port,
+      error: "Database pool not initialized (DATABASE_URL missing or malformed)",
+    };
+  }
+
+  try {
+    const conn = await _pool.getConnection();
+    try {
+      await conn.ping();
+      return { connected: true, host, port };
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    const message = (err as Error).message;
+    return { connected: false, host, port, error: message };
+  }
 }
 
 /* ──────────────────────────────────────────────────────────────────────────────
@@ -188,13 +254,19 @@ export async function getUserProjects(userId: number, limit = 20, offset = 0) {
 
 export async function updateProjectStatus(projectId: number, status: "draft" | "running" | "complete" | "error") {
   const db = await getDb();
-  if (!db) return;
+  if (!db) {
+    console.warn(`[Database] Cannot update project #${projectId} status to ${status}: database unavailable`);
+    return;
+  }
   await db.update(projects).set({ status, updatedAt: new Date() }).where(eq(projects.id, projectId));
 }
 
 export async function deleteProject(projectId: number, userId: number) {
   const db = await getDb();
-  if (!db) return;
+  if (!db) {
+    console.warn(`[Database] Cannot delete project #${projectId}: database unavailable`);
+    throw new Error("Database not available");
+  }
   await db.delete(projects).where(and(eq(projects.id, projectId), eq(projects.userId, userId)));
 }
 
@@ -260,6 +332,17 @@ export async function getPipelineStages(projectId: number) {
     .orderBy(pipelineStages.stageOrder);
 }
 
+export async function getPipelineStageById(stageId: number) {
+  const db = await getDb();
+  if (!db) return undefined;
+  const result = await db
+    .select()
+    .from(pipelineStages)
+    .where(eq(pipelineStages.id, stageId))
+    .limit(1);
+  return result[0];
+}
+
 /* ──────────────────────────────────────────────────────────────────────────────
    gRNA CANDIDATE QUERIES
    ────────────────────────────────────────────────────────────────────────────── */
@@ -280,6 +363,7 @@ export async function createGrnaCandidate(input: {
     lightgbmScore?: number | null;
     randomForestScore?: number | null;
     ensembleScore?: number | null;
+    deepSpCas9Score?: number | null;
   };
   finalRank?: number;
   confidence?: "high" | "medium" | "low";
@@ -307,6 +391,7 @@ export async function createGrnaCandidate(input: {
       lightgbmScore: input.scores?.lightgbmScore ?? null,
       randomForestScore: input.scores?.randomForestScore ?? null,
       ensembleScore: input.scores?.ensembleScore ?? null,
+      deepSpCas9Score: input.scores?.deepSpCas9Score ?? null,
       finalRank: input.finalRank || 0,
       confidence: input.confidence || "medium",
       totalOfftargetSites: input.totalOfftargetSites ?? 0,
@@ -454,9 +539,15 @@ export async function getOffTargetStats(projectId: number) {
 }
 
 /* ──────────────────────────────────────────────────────────────────────────────
-   SHAP EXPLAINABILITY QUERIES
+   EMPIRICAL FEATURE ATTRIBUTION QUERIES (Preserving SHAP table schema for backward compatibility)
    ────────────────────────────────────────────────────────────────────────────── */
 
+/**
+ * Stores sequence feature attribution results.
+ * TargetX uses empirical Rule Set 2 feature weights (GC balance, termination signals, seed nucleotides).
+ * The table and field names ('shapResults', 'shapValue') are retained strictly for backward compatibility
+ * without introducing destructive migrations.
+ */
 export async function createShapResult(input: {
   candidateId: number;
   projectId: number;

@@ -91,6 +91,13 @@ export interface ProcessedGrnaCandidate extends PamSiteMatch, GrnaFeatureVector 
    * Null if all model inferences failed or context is incomplete.
    */
   ensembleScore?: number | null;
+  /**
+   * DeepSpCas9 v2 Research Score (Kim et al., 2019, HEK293T Physical Indel Frequency %).
+   * Continuous percentage estimate in [0.0, 100.0]%.
+   * Null if full 30-mer context is unavailable or if ML inference is unperformed/failed.
+   * NOTE: Independent research benchmark; does NOT influence primary candidate ranking or ensemble score.
+   */
+  deepSpCas9Score?: number | null;
   mlStatus: "ok" | "incomplete_context" | "inference_failed" | "unassessed";
   [key: string]: unknown;
 }
@@ -399,6 +406,7 @@ export function extractAndRankGrnaCandidates(seq: string): ProcessedGrnaCandidat
     xgboostScore: null,
     lightgbmScore: null,
     ensembleScore: null,
+    deepSpCas9Score: null,
     mlStatus: c.hasFullContext ? ("unassessed" as const) : ("incomplete_context" as const),
   }));
 }

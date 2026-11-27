@@ -1,0 +1,92 @@
+{
+  "timestamp": "2026-11-16T08:15:04.243Z",
+  "totalChecks": 12,
+  "passedChecks": 12,
+  "failedChecks": 0,
+  "checks": [
+    {
+      "id": "BIO_TARGET_EXPLICIT_GENE",
+      "category": "Biological Target",
+      "description": "Explicit gene target (TP53) correctly rendered without truncation or alteration",
+      "passed": true,
+      "details": "Target Locus: TP53 found in PDF"
+    },
+    {
+      "id": "BIO_TARGET_NO_FABRICATION",
+      "category": "Biological Target",
+      "description": "Default fabricated gene label ('OsDREB1A / TP53') completely eliminated",
+      "passed": true,
+      "details": "Zero fabricated gene strings in output"
+    },
+    {
+      "id": "CAND_ID_NO_HARDCODED_TX",
+      "category": "Candidate Identifiers",
+      "description": "Fictional hardcoded candidate identifiers TX-007 and TX-003 eliminated",
+      "passed": true,
+      "details": "Neither TX-007 nor TX-003 found in generated reports"
+    },
+    {
+      "id": "CAND_ID_DYNAMIC_CONSISTENCY",
+      "category": "Candidate Identifiers",
+      "description": "Wet-lab recommendations dynamically reference top persisted candidate IDs",
+      "passed": true,
+      "details": "gRNA_01 and gRNA_02 dynamically referenced in protocol"
+    },
+    {
+      "id": "TANDEM_REPEAT_PHYSICAL_SITES",
+      "category": "Duplicate Spacers",
+      "description": "Identical 20-nt spacers (GGAGGAGG...) confirmed as legitimate distinct cleavage sites spaced by 3 bp",
+      "passed": true,
+      "details": "Found 19 distinct cleavage sites in Project #252 at 3-bp intervals; coordinates rendered in table"
+    },
+    {
+      "id": "RANKING_CRITERIA_DISCLOSED",
+      "category": "Ranking Consistency",
+      "description": "Dual-metric ranking criteria (Deterministic Heuristic primary, ML surrogate secondary, locus tie-break) explicitly disclosed",
+      "passed": true,
+      "details": "Ranking Rationale disclosure rendered below table title"
+    },
+    {
+      "id": "DUAL_SCORES_DISPLAYED",
+      "category": "Ranking Consistency",
+      "description": "Candidate table explicitly displays both Heuristic Suitability (0-100) and ML Continuous Efficiency",
+      "passed": true,
+      "details": "Both 70/100 Heuristic and ML Efficiency values displayed"
+    },
+    {
+      "id": "FEATURE_ATTR_RULE_SET_2",
+      "category": "Feature Attribution",
+      "description": "Section titled Empirical Sequence Feature Attribution (Rule Set 2 Weights), avoiding false SHAP branding",
+      "passed": true,
+      "details": "Empirical Rule Set 2 linear weights clearly designated"
+    },
+    {
+      "id": "FEATURE_ATTR_DISCLOSURE",
+      "category": "Feature Attribution",
+      "description": "Non-causal statistical interpretation disclosed with Doench et al. (2016) citation",
+      "passed": true,
+      "details": "Methodological disclosure and statistical limitations present"
+    },
+    {
+      "id": "SCIENTIFIC_SURROGATE_DISCLOSURE",
+      "category": "Scientific Disclosures",
+      "description": "Discloses that ML predictions represent continuous Azimuth surrogates (LOGO r=0.7570, held-out r=0.8410), not editing %",
+      "passed": true,
+      "details": "Continuous surrogate and correlation metrics present"
+    },
+    {
+      "id": "SCIENTIFIC_OFFTARGET_UNASSESSED",
+      "category": "Scientific Disclosures",
+      "description": "Off-target specificity explicitly designated as UNASSESSED with zero fabricated off-target sites",
+      "passed": true,
+      "details": "Specificity status UNASSESSED and no synthetic sites fabricated"
+    },
+    {
+      "id": "SCIENTIFIC_INACTIVE_MODELS",
+      "category": "Scientific Disclosures",
+      "description": "DeepSpCas9 designated as unweighted research benchmark; DeepCRISPR/CRISPR-Net/DeepHF marked unassessed",
+      "passed": true,
+      "details": "Inactive research models accurately disclosed"
+    }
+  ]
+}

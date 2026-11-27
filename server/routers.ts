@@ -12,6 +12,22 @@ import { runBackendPipeline } from "./pipeline/stageHandlers";
    Full CRUD API for CRISPR analysis: projects, candidates, off-target, SHAP, reports
    ────────────────────────────────────────────────────────────────────────────── */
 
+/**
+ * Verifies that the requesting authenticated user owns the parent project.
+ * Throws TRPCError NOT_FOUND if the project does not exist or belongs to another user,
+ * preventing project enumeration or unauthorized data access (IDOR remediation).
+ */
+async function assertProjectOwnership(projectId: number, userId: number) {
+  const project = await db.getProjectById(projectId, userId);
+  if (!project) {
+    throw new TRPCError({
+      code: "NOT_FOUND",
+      message: "Project not found or access denied",
+    });
+  }
+  return project;
+}
+
 export const appRouter = router({
   system: systemRouter,
 
@@ -36,11 +52,7 @@ export const appRouter = router({
     get: protectedProcedure
       .input(z.object({ projectId: z.number() }))
       .query(async ({ ctx, input }) => {
-        const project = await db.getProjectById(input.projectId, ctx.user.id);
-        if (!project) {
-          throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
-        }
-        return project;
+        return assertProjectOwnership(input.projectId, ctx.user.id);
       }),
 
     /** Create a new CRISPR analysis project */
@@ -83,6 +95,7 @@ export const appRouter = router({
         })
       )
       .mutation(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         await db.updateProjectStatus(input.projectId, input.status);
         return { success: true };
       }),
@@ -98,7 +111,8 @@ export const appRouter = router({
     /** Get project statistics summary */
     stats: protectedProcedure
       .input(z.object({ projectId: z.number() }))
-      .query(async ({ input }) => {
+      .query(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         const stats = await db.getProjectStats(input.projectId);
         return stats;
       }),
@@ -109,7 +123,8 @@ export const appRouter = router({
     /** Get all stages for a project */
     getStages: protectedProcedure
       .input(z.object({ projectId: z.number() }))
-      .query(async ({ input }) => {
+      .query(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.getPipelineStages(input.projectId);
       }),
 
@@ -135,7 +150,8 @@ export const appRouter = router({
           outputData: z.record(z.string(), z.unknown()).optional(),
         })
       )
-      .mutation(async ({ input }) => {
+      .mutation(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.createPipelineStage(input);
       }),
 
@@ -151,7 +167,12 @@ export const appRouter = router({
           error: z.string().optional(),
         })
       )
-      .mutation(async ({ input }) => {
+      .mutation(async ({ ctx, input }) => {
+        const stage = await db.getPipelineStageById(input.stageId);
+        if (!stage) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Stage not found" });
+        }
+        await assertProjectOwnership(stage.projectId, ctx.user.id);
         await db.updatePipelineStage(input.stageId, {
           status: input.status,
           outputSummary: input.outputSummary,
@@ -172,19 +193,19 @@ export const appRouter = router({
         })
       )
       .mutation(async ({ ctx, input }) => {
-        const project = await db.getProjectById(input.projectId, ctx.user?.id);
-        const inputText = input.inputText || project?.inputText || "Knockout target gene";
-        const inputMode = input.inputMode || project?.inputMode || "nlp";
+        const project = await assertProjectOwnership(input.projectId, ctx.user.id);
+        const inputText = input.inputText || project.inputText || "Knockout target gene";
+        const inputMode = input.inputMode || project.inputMode || "nlp";
 
         // Asynchronously trigger 8-stage backend pipeline
         runBackendPipeline({
           projectId: input.projectId,
           inputText,
           inputMode,
-          targetGene: project?.targetGene || undefined,
-          organism: project?.organism || "Homo sapiens",
-          genome: project?.genome || "hg38",
-          pamType: project?.pamType || "NGG",
+          targetGene: project.targetGene || undefined,
+          organism: project.organism || "Homo sapiens",
+          genome: project.genome || "hg38",
+          pamType: project.pamType || "NGG",
         }).catch((err: unknown) => console.error("Pipeline execution error:", err));
 
         return { success: true, projectId: input.projectId };
@@ -207,12 +228,12 @@ export const appRouter = router({
       .mutation(async ({ input }) => {
         const lastUserMsg = input.messages.filter((m) => m.role === "user").slice(-1)[0]?.content || "";
         
-        let responseText = `I have analyzed your query regarding **"${lastUserMsg}"**. The TargetX 8-stage pipeline uses PyTorch DeepHF Conv-Attention, XGBoost, and LightGBM ensemble scoring to evaluate gRNA efficiency ($r = 0.89$), alongside CFD mismatch matrices for genome-wide off-target safety.`;
+        let responseText = `I have analyzed your query regarding **"${lastUserMsg}"**. The TargetX 8-stage pipeline uses a weighted tree ensemble (50% LightGBM, 35% GBR, 15% Random Forest) to predict continuous Azimuth on-target efficiency surrogates (LOGO unseen-gene $r = 0.7570$), alongside empirical sequence feature attribution based on Rule Set 2 weights.`;
 
         if (lastUserMsg.toLowerCase().includes("off-target") || lastUserMsg.toLowerCase().includes("mismatch")) {
-          responseText = `Off-target risk analysis evaluates 0-4 mismatches across the genome. TargetX flags any seed region (positions 1-12) mismatches and calculates CFD cleavage probabilities to isolate low-risk candidates.`;
+          responseText = `Off-target risk analysis strictly requires genome-wide reference indexing (e.g., Cas-OFFinder against GRCh38). For custom input sequences lacking an indexed reference genome, off-target specificity is reported as UNASSESSED to avoid heuristic fabrication.`;
         } else if (lastUserMsg.toLowerCase().includes("efficiency") || lastUserMsg.toLowerCase().includes("score")) {
-          responseText = `On-target efficiency is predicted using a 128-dimensional biological feature vector (GC content skew, Tm, dinucleotides, and self-complementarity). Our PyTorch DeepHF model achieves $R^2 = 0.7302$ on benchmark validation sets.`;
+          responseText = `On-target efficiency is predicted using a 30-mer biological sequence feature vector (GC content balance, positional nucleotide preferences, dinucleotides, and homopolymer penalties). The production ensemble achieves $r = 0.7570$ under Leave-One-Gene-Out (LOGO) unseen-gene validation.`;
         }
 
         return {
@@ -238,7 +259,8 @@ export const appRouter = router({
           confidenceFilter: z.enum(["high", "medium", "low"]).optional(),
         })
       )
-      .query(async ({ input }) => {
+      .query(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.getProjectCandidates(input.projectId, {
           sortBy: input.sortBy,
           sortOrder: input.sortOrder,
@@ -256,7 +278,8 @@ export const appRouter = router({
           projectId: z.number(),
         })
       )
-      .query(async ({ input }) => {
+      .query(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         const candidate = await db.getCandidateById(input.candidateId, input.projectId);
         if (!candidate) {
           throw new TRPCError({ code: "NOT_FOUND", message: "Candidate not found" });
@@ -280,10 +303,11 @@ export const appRouter = router({
           features: z.record(z.string(), z.number()).optional(),
           scores: z
             .object({
-              xgboostScore: z.number().optional(),
-              lightgbmScore: z.number().optional(),
+              xgboostScore: z.number().nullable().optional(),
+              lightgbmScore: z.number().nullable().optional(),
               randomForestScore: z.number().nullable().optional(),
-              ensembleScore: z.number().optional(),
+              ensembleScore: z.number().nullable().optional(),
+              deepSpCas9Score: z.number().nullable().optional(),
             })
             .optional(),
           finalRank: z.number().optional(),
@@ -293,14 +317,16 @@ export const appRouter = router({
           seedMismatchCount: z.number().optional(),
         })
       )
-      .mutation(async ({ input }) => {
+      .mutation(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.createGrnaCandidate(input);
       }),
 
     /** Get project statistics */
     stats: protectedProcedure
       .input(z.object({ projectId: z.number() }))
-      .query(async ({ input }) => {
+      .query(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.getProjectStats(input.projectId);
       }),
   }),
@@ -315,14 +341,16 @@ export const appRouter = router({
           projectId: z.number(),
         })
       )
-      .query(async ({ input }) => {
+      .query(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.getCandidateOffTargets(input.candidateId, input.projectId);
       }),
 
     /** Get off-target summary stats for a project */
     stats: protectedProcedure
       .input(z.object({ projectId: z.number() }))
-      .query(async ({ input }) => {
+      .query(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.getOffTargetStats(input.projectId);
       }),
 
@@ -344,14 +372,15 @@ export const appRouter = router({
           isInCodingRegion: z.boolean().optional(),
         })
       )
-      .mutation(async ({ input }) => {
+      .mutation(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.createOffTargetSite(input);
       }),
   }),
 
-  /* ── SHAP EXPLAINABILITY ROUTES ── */
+  /* ── EMPIRICAL FEATURE ATTRIBUTION ROUTES (Preserving 'shap' endpoint for client backward compatibility) ── */
   shap: router({
-    /** Get SHAP results for a specific candidate */
+    /** Get empirical feature attribution results for a specific candidate */
     getForCandidate: protectedProcedure
       .input(
         z.object({
@@ -359,14 +388,16 @@ export const appRouter = router({
           projectId: z.number(),
         })
       )
-      .query(async ({ input }) => {
+      .query(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.getCandidateShapResults(input.candidateId, input.projectId);
       }),
 
     /** Get project-wide SHAP summary */
     summary: protectedProcedure
       .input(z.object({ projectId: z.number() }))
-      .query(async ({ input }) => {
+      .query(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.getProjectShapSummary(input.projectId);
       }),
 
@@ -383,7 +414,8 @@ export const appRouter = router({
           direction: z.enum(["positive", "negative"]).optional(),
         })
       )
-      .mutation(async ({ input }) => {
+      .mutation(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.createShapResult(input);
       }),
   }),
@@ -393,7 +425,8 @@ export const appRouter = router({
     /** Get the latest report for a project */
     get: protectedProcedure
       .input(z.object({ projectId: z.number() }))
-      .query(async ({ input }) => {
+      .query(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.getProjectReport(input.projectId);
       }),
 
@@ -410,7 +443,8 @@ export const appRouter = router({
           recommendations: z.string().optional(),
         })
       )
-      .mutation(async ({ input }) => {
+      .mutation(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         return db.createReport(input);
       }),
   }),
@@ -420,7 +454,8 @@ export const appRouter = router({
     /** Generate sample data for a project to populate the UI */
     seedProject: protectedProcedure
       .input(z.object({ projectId: z.number() }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ ctx, input }) => {
+        await assertProjectOwnership(input.projectId, ctx.user.id);
         const projectId = input.projectId;
         const guides = [
           { name: "Guide_01", seq: "GATTTCCGCTGAACAGCGAC", gc: 0.55 },

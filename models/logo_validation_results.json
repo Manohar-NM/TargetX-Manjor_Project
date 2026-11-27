@@ -1,0 +1,471 @@
+{
+  "dataset_source": "Doench et al. (2016) Azimuth Rule Set 2",
+  "total_guides": 5310,
+  "unique_genes_count": 17,
+  "feature_dimension": 128,
+  "validation_method": "LeaveOneGroupOut cross-validation grouped by Target gene",
+  "tasks": {
+    "surrogate": {
+      "title": "Task A: Azimuth Surrogate Target (predictions)",
+      "folds": [
+        {
+          "fold": 1,
+          "held_out_gene": "MED12",
+          "sample_count": 1848,
+          "ensemble_pearson_r": "0.6828",
+          "ensemble_spearman_rho": "0.7059",
+          "ensemble_rmse": 0.1155,
+          "ensemble_mae": 0.0852,
+          "ensemble_r2": 0.4533
+        },
+        {
+          "fold": 2,
+          "held_out_gene": "NF1",
+          "sample_count": 736,
+          "ensemble_pearson_r": "0.6712",
+          "ensemble_spearman_rho": "0.6777",
+          "ensemble_rmse": 0.1166,
+          "ensemble_mae": 0.0863,
+          "ensemble_r2": 0.4357
+        },
+        {
+          "fold": 3,
+          "held_out_gene": "CD13",
+          "sample_count": 455,
+          "ensemble_pearson_r": "0.8819",
+          "ensemble_spearman_rho": "0.8798",
+          "ensemble_rmse": 0.0642,
+          "ensemble_mae": 0.0528,
+          "ensemble_r2": 0.7289
+        },
+        {
+          "fold": 4,
+          "held_out_gene": "CD15",
+          "sample_count": 273,
+          "ensemble_pearson_r": "0.8603",
+          "ensemble_spearman_rho": "0.8555",
+          "ensemble_rmse": 0.073,
+          "ensemble_mae": 0.059,
+          "ensemble_r2": 0.7277
+        },
+        {
+          "fold": 5,
+          "held_out_gene": "CD45",
+          "sample_count": 266,
+          "ensemble_pearson_r": "0.8637",
+          "ensemble_spearman_rho": "0.8421",
+          "ensemble_rmse": 0.0704,
+          "ensemble_mae": 0.0541,
+          "ensemble_r2": 0.7343
+        },
+        {
+          "fold": 6,
+          "held_out_gene": "CD5",
+          "sample_count": 239,
+          "ensemble_pearson_r": "0.8847",
+          "ensemble_spearman_rho": "0.8933",
+          "ensemble_rmse": 0.0605,
+          "ensemble_mae": 0.0487,
+          "ensemble_r2": 0.7607
+        },
+        {
+          "fold": 7,
+          "held_out_gene": "NF2",
+          "sample_count": 223,
+          "ensemble_pearson_r": "0.7326",
+          "ensemble_spearman_rho": "0.7262",
+          "ensemble_rmse": 0.0948,
+          "ensemble_mae": 0.0655,
+          "ensemble_r2": 0.5317
+        },
+        {
+          "fold": 8,
+          "held_out_gene": "TADA2B",
+          "sample_count": 190,
+          "ensemble_pearson_r": "0.7273",
+          "ensemble_spearman_rho": "0.7344",
+          "ensemble_rmse": 0.0921,
+          "ensemble_mae": 0.0697,
+          "ensemble_r2": 0.5223
+        },
+        {
+          "fold": 9,
+          "held_out_gene": "H2-K",
+          "sample_count": 169,
+          "ensemble_pearson_r": "0.8436",
+          "ensemble_spearman_rho": "0.8288",
+          "ensemble_rmse": 0.0727,
+          "ensemble_mae": 0.0603,
+          "ensemble_r2": 0.6892
+        },
+        {
+          "fold": 10,
+          "held_out_gene": "CUL3",
+          "sample_count": 154,
+          "ensemble_pearson_r": "0.8167",
+          "ensemble_spearman_rho": "0.8182",
+          "ensemble_rmse": 0.0791,
+          "ensemble_mae": 0.0631,
+          "ensemble_r2": 0.6629
+        },
+        {
+          "fold": 11,
+          "held_out_gene": "CD33",
+          "sample_count": 154,
+          "ensemble_pearson_r": "0.8496",
+          "ensemble_spearman_rho": "0.8420",
+          "ensemble_rmse": 0.0681,
+          "ensemble_mae": 0.0552,
+          "ensemble_r2": 0.6916
+        },
+        {
+          "fold": 12,
+          "held_out_gene": "CCDC101",
+          "sample_count": 149,
+          "ensemble_pearson_r": "0.8521",
+          "ensemble_spearman_rho": "0.8356",
+          "ensemble_rmse": 0.0634,
+          "ensemble_mae": 0.0479,
+          "ensemble_r2": 0.7188
+        },
+        {
+          "fold": 13,
+          "held_out_gene": "CD43",
+          "sample_count": 145,
+          "ensemble_pearson_r": "0.9256",
+          "ensemble_spearman_rho": "0.9159",
+          "ensemble_rmse": 0.0601,
+          "ensemble_mae": 0.0491,
+          "ensemble_r2": 0.7998
+        },
+        {
+          "fold": 14,
+          "held_out_gene": "TADA1",
+          "sample_count": 109,
+          "ensemble_pearson_r": "0.7471",
+          "ensemble_spearman_rho": "0.7328",
+          "ensemble_rmse": 0.0906,
+          "ensemble_mae": 0.0616,
+          "ensemble_r2": 0.5352
+        },
+        {
+          "fold": 15,
+          "held_out_gene": "CD28",
+          "sample_count": 74,
+          "ensemble_pearson_r": "0.8487",
+          "ensemble_spearman_rho": "0.8529",
+          "ensemble_rmse": 0.0765,
+          "ensemble_mae": 0.0628,
+          "ensemble_r2": 0.7089
+        },
+        {
+          "fold": 16,
+          "held_out_gene": "HPRT1",
+          "sample_count": 64,
+          "ensemble_pearson_r": "0.8436",
+          "ensemble_spearman_rho": "0.8434",
+          "ensemble_rmse": 0.0683,
+          "ensemble_mae": 0.0537,
+          "ensemble_r2": 0.6958
+        },
+        {
+          "fold": 17,
+          "held_out_gene": "THY1",
+          "sample_count": 62,
+          "ensemble_pearson_r": "0.8364",
+          "ensemble_spearman_rho": "0.8157",
+          "ensemble_rmse": 0.0539,
+          "ensemble_mae": 0.0429,
+          "ensemble_r2": 0.6582
+        }
+      ],
+      "aggregate_oof_metrics": [
+        {
+          "model": "Random Forest",
+          "pearson_r": 0.6943,
+          "spearman_rho": 0.7103,
+          "mse": 0.01084,
+          "rmse": 0.1041,
+          "mae": 0.0784,
+          "r2": 0.4796
+        },
+        {
+          "model": "Gradient Boosting (GBR)",
+          "pearson_r": 0.7507,
+          "spearman_rho": 0.765,
+          "mse": 0.00914,
+          "rmse": 0.0956,
+          "mae": 0.0699,
+          "r2": 0.5613
+        },
+        {
+          "model": "LightGBM",
+          "pearson_r": 0.7522,
+          "spearman_rho": 0.7673,
+          "mse": 0.00911,
+          "rmse": 0.0954,
+          "mae": 0.069,
+          "r2": 0.563
+        },
+        {
+          "model": "Multi-Model Ensemble",
+          "pearson_r": 0.7489,
+          "spearman_rho": 0.7644,
+          "mse": 0.00928,
+          "rmse": 0.0963,
+          "mae": 0.0706,
+          "r2": 0.5545
+        },
+        {
+          "model": "Optimized Random Forest (Config 2)",
+          "pearson_r": 0.7149,
+          "spearman_rho": 0.7304,
+          "mse": 0.01061,
+          "rmse": 0.1030,
+          "mae": 0.0776,
+          "r2": 0.4908
+        },
+        {
+          "model": "Weighted Ensemble (50% LGB, 35% GBR, 15% Opt RF)",
+          "pearson_r": 0.7570,
+          "spearman_rho": 0.7721,
+          "mse": 0.00904,
+          "rmse": 0.0951,
+          "mae": 0.0693,
+          "r2": 0.5661
+        }
+      ]
+    },
+    "experimental": {
+      "title": "Task B: Biological Experimental Target (score_drug_gene_rank)",
+      "folds": [
+        {
+          "fold": 1,
+          "held_out_gene": "MED12",
+          "sample_count": 1848,
+          "ensemble_pearson_r": "0.4293",
+          "ensemble_spearman_rho": "0.4136",
+          "ensemble_rmse": 0.2611,
+          "ensemble_mae": 0.22,
+          "ensemble_r2": 0.1818
+        },
+        {
+          "fold": 2,
+          "held_out_gene": "NF1",
+          "sample_count": 736,
+          "ensemble_pearson_r": "0.3581",
+          "ensemble_spearman_rho": "0.3494",
+          "ensemble_rmse": 0.2701,
+          "ensemble_mae": 0.2276,
+          "ensemble_r2": 0.1244
+        },
+        {
+          "fold": 3,
+          "held_out_gene": "CD13",
+          "sample_count": 455,
+          "ensemble_pearson_r": "0.5957",
+          "ensemble_spearman_rho": "0.6053",
+          "ensemble_rmse": 0.2265,
+          "ensemble_mae": 0.1878,
+          "ensemble_r2": 0.321
+        },
+        {
+          "fold": 4,
+          "held_out_gene": "CD15",
+          "sample_count": 273,
+          "ensemble_pearson_r": "0.5012",
+          "ensemble_spearman_rho": "0.5231",
+          "ensemble_rmse": 0.2554,
+          "ensemble_mae": 0.2093,
+          "ensemble_r2": 0.217
+        },
+        {
+          "fold": 5,
+          "held_out_gene": "CD45",
+          "sample_count": 266,
+          "ensemble_pearson_r": "0.6177",
+          "ensemble_spearman_rho": "0.6154",
+          "ensemble_rmse": 0.2344,
+          "ensemble_mae": 0.193,
+          "ensemble_r2": 0.3427
+        },
+        {
+          "fold": 6,
+          "held_out_gene": "CD5",
+          "sample_count": 239,
+          "ensemble_pearson_r": "0.6059",
+          "ensemble_spearman_rho": "0.6111",
+          "ensemble_rmse": 0.2356,
+          "ensemble_mae": 0.1994,
+          "ensemble_r2": 0.3342
+        },
+        {
+          "fold": 7,
+          "held_out_gene": "NF2",
+          "sample_count": 223,
+          "ensemble_pearson_r": "0.3879",
+          "ensemble_spearman_rho": "0.3573",
+          "ensemble_rmse": 0.2668,
+          "ensemble_mae": 0.2283,
+          "ensemble_r2": 0.1459
+        },
+        {
+          "fold": 8,
+          "held_out_gene": "TADA2B",
+          "sample_count": 190,
+          "ensemble_pearson_r": "0.3822",
+          "ensemble_spearman_rho": "0.3808",
+          "ensemble_rmse": 0.2677,
+          "ensemble_mae": 0.2223,
+          "ensemble_r2": 0.1401
+        },
+        {
+          "fold": 9,
+          "held_out_gene": "H2-K",
+          "sample_count": 169,
+          "ensemble_pearson_r": "0.4783",
+          "ensemble_spearman_rho": "0.4536",
+          "ensemble_rmse": 0.2539,
+          "ensemble_mae": 0.2195,
+          "ensemble_r2": 0.2264
+        },
+        {
+          "fold": 10,
+          "held_out_gene": "CUL3",
+          "sample_count": 154,
+          "ensemble_pearson_r": "0.4588",
+          "ensemble_spearman_rho": "0.4301",
+          "ensemble_rmse": 0.2566,
+          "ensemble_mae": 0.2185,
+          "ensemble_r2": 0.21
+        },
+        {
+          "fold": 11,
+          "held_out_gene": "CD33",
+          "sample_count": 154,
+          "ensemble_pearson_r": "0.4594",
+          "ensemble_spearman_rho": "0.4522",
+          "ensemble_rmse": 0.2425,
+          "ensemble_mae": 0.2058,
+          "ensemble_r2": 0.2108
+        },
+        {
+          "fold": 12,
+          "held_out_gene": "CCDC101",
+          "sample_count": 149,
+          "ensemble_pearson_r": "0.4852",
+          "ensemble_spearman_rho": "0.4712",
+          "ensemble_rmse": 0.2528,
+          "ensemble_mae": 0.2112,
+          "ensemble_r2": 0.2332
+        },
+        {
+          "fold": 13,
+          "held_out_gene": "CD43",
+          "sample_count": 145,
+          "ensemble_pearson_r": "0.6227",
+          "ensemble_spearman_rho": "0.6090",
+          "ensemble_rmse": 0.241,
+          "ensemble_mae": 0.2039,
+          "ensemble_r2": 0.3593
+        },
+        {
+          "fold": 14,
+          "held_out_gene": "TADA1",
+          "sample_count": 109,
+          "ensemble_pearson_r": "0.4467",
+          "ensemble_spearman_rho": "0.4270",
+          "ensemble_rmse": 0.2599,
+          "ensemble_mae": 0.215,
+          "ensemble_r2": 0.1893
+        },
+        {
+          "fold": 15,
+          "held_out_gene": "CD28",
+          "sample_count": 74,
+          "ensemble_pearson_r": "0.5393",
+          "ensemble_spearman_rho": "0.5502",
+          "ensemble_rmse": 0.2447,
+          "ensemble_mae": 0.2005,
+          "ensemble_r2": 0.2816
+        },
+        {
+          "fold": 16,
+          "held_out_gene": "HPRT1",
+          "sample_count": 64,
+          "ensemble_pearson_r": "0.5314",
+          "ensemble_spearman_rho": "0.5250",
+          "ensemble_rmse": 0.2474,
+          "ensemble_mae": 0.2181,
+          "ensemble_r2": 0.2656
+        },
+        {
+          "fold": 17,
+          "held_out_gene": "THY1",
+          "sample_count": 62,
+          "ensemble_pearson_r": "0.4918",
+          "ensemble_spearman_rho": "0.4726",
+          "ensemble_rmse": 0.2578,
+          "ensemble_mae": 0.2191,
+          "ensemble_r2": 0.2021
+        }
+      ],
+      "aggregate_oof_metrics": [
+        {
+          "model": "Random Forest",
+          "pearson_r": 0.4175,
+          "spearman_rho": 0.4116,
+          "mse": 0.06841,
+          "rmse": 0.2616,
+          "mae": 0.2211,
+          "r2": 0.1723
+        },
+        {
+          "model": "Gradient Boosting (GBR)",
+          "pearson_r": 0.4517,
+          "spearman_rho": 0.4422,
+          "mse": 0.06585,
+          "rmse": 0.2566,
+          "mae": 0.2136,
+          "r2": 0.2032
+        },
+        {
+          "model": "LightGBM",
+          "pearson_r": 0.4512,
+          "spearman_rho": 0.4413,
+          "mse": 0.06584,
+          "rmse": 0.2566,
+          "mae": 0.2139,
+          "r2": 0.2033
+        },
+        {
+          "model": "Multi-Model Ensemble",
+          "pearson_r": 0.4617,
+          "spearman_rho": 0.4523,
+          "mse": 0.06517,
+          "rmse": 0.2553,
+          "mae": 0.2143,
+          "r2": 0.2114
+        },
+        {
+          "model": "Optimized Random Forest (Config 2)",
+          "pearson_r": 0.4430,
+          "spearman_rho": 0.4372,
+          "mse": 0.06734,
+          "rmse": 0.2595,
+          "mae": 0.2207,
+          "r2": 0.1850
+        },
+        {
+          "model": "Weighted Ensemble (50% LGB, 35% GBR, 15% Opt RF)",
+          "pearson_r": 0.4647,
+          "spearman_rho": 0.4547,
+          "mse": 0.06487,
+          "rmse": 0.2547,
+          "mae": 0.2133,
+          "r2": 0.2151
+        }
+      ]
+    }
+  }
+}

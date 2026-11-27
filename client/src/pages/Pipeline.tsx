@@ -10,7 +10,7 @@ import { useLocation } from "wouter";
 import Sidebar from "@/components/Sidebar";
 import TopBar from "@/components/TopBar";
 import { useProject } from "@/contexts/ProjectContext";
-import { generateTargetXPdfReport } from "@/lib/generatePdfReport";
+import { generateTargetXPdfReport, calculateGrnaHeuristicScore } from "@/lib/generatePdfReport";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { trpc } from "@/lib/trpc";
@@ -42,7 +42,7 @@ const stages = [
   { id: 3, key: "grna_generation", icon: Flask, label: "gRNA Pool" },
   { id: 4, key: "efficiency", icon: ChartBar, label: "Efficiency" },
   { id: 5, key: "offtarget", icon: ShieldCheck, label: "Off-target" },
-  { id: 6, key: "explainability", icon: Sparkle, label: "SHAP" },
+  { id: 6, key: "explainability", icon: Sparkle, label: "Attribution" },
   { id: 7, key: "ranking", icon: FileText, label: "Report" },
 ];
 
@@ -120,6 +120,13 @@ export default function Pipeline() {
     {
       enabled: currentProjectId !== null && (pipelineStatus === "running" || pipelineStatus === "complete"),
       refetchInterval: pipelineStatus === "running" ? 1500 : false,
+    }
+  );
+
+  const { data: reportData } = trpc.reports.get.useQuery(
+    { projectId: currentProjectId! },
+    {
+      enabled: currentProjectId !== null && pipelineStatus === "complete",
     }
   );
 
@@ -258,20 +265,40 @@ export default function Pipeline() {
 
   const downloadReport = () => {
     try {
-      generateTargetXPdfReport({
-        reportTitle: `TargetX Analysis Pipeline Report — Project #${currentProjectId || activeProjectId}`,
-        goal,
-        targetGene: inputMode === "gene" ? goal : (projectData?.targetGene || "Target Locus"),
-        organism: `${activeOrganism.name} (${activeOrganism.genome})`,
-        candidates: candidates.length > 0 ? candidates.slice(0, 10).map((c, i) => ({
+      const formatted = candidates.map((c, i) => {
+        const effScore = c.ensembleScore ?? (c.randomForestScore !== null && c.randomForestScore !== undefined ? c.randomForestScore : null);
+        const heur = calculateGrnaHeuristicScore(c.guideSequence);
+        return {
           rank: c.finalRank || i + 1,
           id: c.guideName,
           sequence: c.guideSequence,
+          pam: c.pamSequence || "NGG",
+          strand: c.strand || "+",
+          start: c.startPosition ?? undefined,
+          end: c.endPosition ?? undefined,
           gc: Math.round((c.gcContent || 0) * 100),
-          efficiency: c.randomForestScore ?? (c.ensembleScore || 0.75),
+          heuristicScore: heur,
+          efficiency: effScore,
           risk: (c.offTargetRisk || "unassessed").toLowerCase(),
-          score: c.randomForestScore ? Math.round(c.randomForestScore * 100) : Math.round((c.ensembleScore || 0.75) * 100),
-        })) : undefined,
+          score: heur,
+          deepSpCas9Score: c.deepSpCas9Score,
+        };
+      });
+
+      const seqLen = projectData?.targetSequence?.length || customSequence?.length;
+      const coordStr = seqLen ? `Locus 1..${seqLen} bp` : undefined;
+
+      generateTargetXPdfReport({
+        reportTitle: `TargetX Analysis Pipeline Report — Project #${currentProjectId || activeProjectId}`,
+        goal,
+        targetGene: inputMode === "gene" ? goal : (projectData?.targetGene || (inputMode === "sequence" ? "Custom Sequence (No designated locus)" : "Target Locus")),
+        organism: activeOrganism.latin || activeOrganism.name,
+        genome: activeOrganism.genome,
+        coordinates: coordStr,
+        pamType: projectData?.pamType ? `SpCas9 (5'-${projectData.pamType}-3')` : "SpCas9 (5'-NGG-3')",
+        executiveSummary: reportData?.executiveSummary || undefined,
+        recommendations: reportData?.recommendations || undefined,
+        candidates: formatted.slice(0, 10),
       });
       toast.success("TargetX CRISPR Research PDF Report downloaded!");
     } catch (err) {
@@ -812,25 +839,30 @@ export default function Pipeline() {
                   </div>
                   {stage4?.status === "complete" && (
                     <div className="space-y-2.5 text-xs font-sans">
-                      <div className="grid grid-cols-2 gap-2 text-center">
-                        <div className="p-2.5 rounded-xl bg-zinc-50 border border-zinc-200/70">
-                          <span className="text-[10px] text-zinc-500 block font-sans">RandomForest ML</span>
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="p-2 rounded-xl bg-zinc-50 border border-zinc-200/70">
+                          <span className="text-[10px] text-zinc-500 block font-sans">Tree Ensemble</span>
                           <span className="font-mono font-semibold text-zinc-950">
                             {(stage4.outputData as any)?.averageMlScore !== "N/A"
                               ? (stage4.outputData as any)?.averageMlScore
                               : "N/A"}
                           </span>
                         </div>
-                        <div className="p-2.5 rounded-xl bg-zinc-50 border border-zinc-200/70">
+                        <div className="p-2 rounded-xl bg-zinc-50 border border-zinc-200/70">
                           <span className="text-[10px] text-zinc-500 block font-sans">Quality Heuristic</span>
                           <span className="font-mono font-semibold text-zinc-950">
                             {(stage4.outputData as any)?.averageHeuristicScore ?? "N/A"}
                           </span>
                         </div>
+                        <div className="p-2 rounded-xl bg-indigo-50/70 border border-indigo-200/70">
+                          <span className="text-[10px] text-indigo-700 block font-sans">DeepSpCas9 v2</span>
+                          <span className="font-mono font-semibold text-indigo-950">
+                            {(stage4.outputData as any)?.averageDeepSpCas9Score ?? "N/A"}
+                          </span>
+                        </div>
                       </div>
                       <div className="text-center pt-1 font-sans text-[11px] text-zinc-500">
-                        XGB/LGB: <span className="text-zinc-400">Offline</span> · RF:{" "}
-                        <span className="text-[#0F766E] font-medium">Trained Azimuth Surrogate</span>
+                        Production: <span className="text-[#0F766E] font-medium">RF · GBR · LGB</span> · Research: <span className="text-indigo-600 font-medium">DeepSpCas9 CNN v2</span>
                       </div>
                     </div>
                   )}
@@ -874,7 +906,7 @@ export default function Pipeline() {
                   )}
                 </div>
 
-                {/* Stage 6: SHAP / Feature Attribution */}
+                {/* Stage 6: Empirical Feature Attribution */}
                 <div
                   className={`tx-card p-6 transition-opacity duration-300 ${
                     stage6?.status !== "complete" && stage6?.status !== "running" ? "opacity-40" : ""

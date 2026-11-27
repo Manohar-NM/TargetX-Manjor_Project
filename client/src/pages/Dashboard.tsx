@@ -41,7 +41,7 @@ import {
   FolderOpen,
   Dna,
 } from "@phosphor-icons/react";
-import { generateTargetXPdfReport } from "@/lib/generatePdfReport";
+import { generateTargetXPdfReport, calculateGrnaHeuristicScore } from "@/lib/generatePdfReport";
 import { toast } from "sonner";
 import { useProject } from "@/contexts/ProjectContext";
 import { trpc } from "@/lib/trpc";
@@ -73,6 +73,11 @@ export default function Dashboard() {
     { enabled: activeProjectId > 0 && !projectQuery.isError && !!projectQuery.data, retry: 1 }
   );
 
+  const reportQuery = trpc.reports.get.useQuery(
+    { projectId: activeProjectId },
+    { enabled: activeProjectId > 0 && !projectQuery.isError && !!projectQuery.data, retry: 1 }
+  );
+
   const candidates = candidatesQuery.data || [];
   const project = projectQuery.data;
   const projectList = projectsListQuery.data?.projects || [];
@@ -86,19 +91,22 @@ export default function Dashboard() {
 
   // Summary Metrics Derived from Real Records
   const scoredCandidates = useMemo(
-    () => candidates.filter((c) => c.randomForestScore !== null),
+    () => candidates.filter((c) => c.ensembleScore !== null || c.randomForestScore !== null),
     [candidates]
   );
 
   const topEfficiencyScore = useMemo(() => {
     if (scoredCandidates.length === 0) return null;
-    return Math.max(...scoredCandidates.map((c) => c.randomForestScore!));
+    const scores = scoredCandidates.map((c) => (c.ensembleScore ?? c.randomForestScore)!);
+    return Math.max(...scores);
   }, [scoredCandidates]);
 
   const avgQualityScore = useMemo(() => {
     if (candidates.length === 0) return "N/A";
-    const sum = candidates.reduce((acc, c) => acc + (c.ensembleScore || 0), 0);
-    return ((sum / candidates.length) * 100).toFixed(1);
+    const scored = candidates.filter((c) => c.ensembleScore !== null && c.ensembleScore !== undefined);
+    if (scored.length === 0) return "N/A";
+    const sum = scored.reduce((acc, c) => acc + (c.ensembleScore || 0), 0);
+    return ((sum / scored.length) * 100).toFixed(1);
   }, [candidates]);
 
   const highConfidenceCount = useMemo(() => {
@@ -110,7 +118,7 @@ export default function Dashboard() {
   // Radar Data Derived from Top Guide Physical Sequence Properties
   const radarData = useMemo(() => {
     if (!topCandidate) return [];
-    const eff = topCandidate.randomForestScore ?? topCandidate.ensembleScore ?? 0.7;
+    const eff = topCandidate.ensembleScore ?? topCandidate.randomForestScore ?? 0.5;
     const gcBal = Math.max(
       0,
       Math.min(1, 1 - Math.abs((topCandidate.gcContent || 0.5) - 0.5) * 2)
@@ -151,26 +159,33 @@ export default function Dashboard() {
       guide: c.guideName,
       randomforest:
         c.randomForestScore !== null ? parseFloat(c.randomForestScore.toFixed(3)) : null,
-      heuristic: parseFloat((c.ensembleScore || 0).toFixed(3)),
+      gbr:
+        c.xgboostScore !== null ? parseFloat(c.xgboostScore.toFixed(3)) : null,
+      lightgbm:
+        c.lightgbmScore !== null ? parseFloat(c.lightgbmScore.toFixed(3)) : null,
+      heuristic:
+        c.ensembleScore !== null ? parseFloat(c.ensembleScore.toFixed(3)) : null,
     }));
   }, [candidates]);
 
   // Scatter Data Derived from Real GC% and Efficiency Scores
   const scatterData = useMemo(() => {
-    return candidates.map((c) => ({
-      name: c.guideName,
-      gc: Math.round((c.gcContent || 0) * 100),
-      efficiency:
-        c.randomForestScore !== null
-          ? parseFloat(c.randomForestScore.toFixed(3))
-          : parseFloat((c.ensembleScore || 0).toFixed(3)),
-      hasMl: c.randomForestScore !== null,
-      rank: c.finalRank,
-    }));
+    return candidates
+      .filter((c) => c.ensembleScore !== null || c.randomForestScore !== null)
+      .map((c) => {
+        const score = c.ensembleScore ?? c.randomForestScore;
+        return {
+          name: c.guideName,
+          gc: Math.round((c.gcContent || 0) * 100),
+          efficiency: score !== null ? parseFloat(score.toFixed(3)) : null,
+          hasMl: score !== null,
+          rank: c.finalRank,
+        };
+      });
   }, [candidates]);
 
-  // Feature Attribution Data (SHAP from DB or empirical sequence features)
-  const isGenuineShap = !!(shapQuery.data && shapQuery.data.length > 0);
+  // Feature Attribution Data (Empirical sequence features; TreeExplainer SHAP is not computed in this deployment)
+  const isGenuineShap = false;
   const shapDisplayData = useMemo(() => {
     if (shapQuery.data && shapQuery.data.length > 0) {
       return shapQuery.data.map((s) => ({
@@ -222,23 +237,40 @@ export default function Dashboard() {
 
   const handleExportReport = () => {
     try {
-      const formatted = candidates.map((c, i) => ({
-        rank: c.finalRank || i + 1,
-        id: c.guideName,
-        sequence: c.guideSequence,
-        gc: Math.round((c.gcContent || 0) * 100),
-        efficiency: c.randomForestScore ?? (c.ensembleScore || 0.75),
-        risk: (c.offTargetRisk || "unassessed").toLowerCase(),
-        score: c.randomForestScore
-          ? Math.round(c.randomForestScore * 100)
-          : Math.round((c.ensembleScore || 0.75) * 100),
-      }));
+      const formatted = candidates.map((c, i) => {
+        const effScore = c.ensembleScore ?? (c.randomForestScore !== null && c.randomForestScore !== undefined ? c.randomForestScore : null);
+        const heur = calculateGrnaHeuristicScore(c.guideSequence);
+        return {
+          rank: c.finalRank || i + 1,
+          id: c.guideName,
+          sequence: c.guideSequence,
+          pam: c.pamSequence || "NGG",
+          strand: c.strand || "+",
+          start: c.startPosition ?? undefined,
+          end: c.endPosition ?? undefined,
+          gc: Math.round((c.gcContent || 0) * 100),
+          heuristicScore: heur,
+          efficiency: effScore,
+          risk: (c.offTargetRisk || "unassessed").toLowerCase(),
+          score: heur,
+          deepSpCas9Score: c.deepSpCas9Score,
+        };
+      });
+
+      const seqLen = project?.targetSequence?.length;
+      const coordStr = seqLen ? `Locus 1..${seqLen} bp` : undefined;
 
       generateTargetXPdfReport({
         reportTitle: `TargetX Command Dashboard Analytics — Project #${activeProjectId}`,
-        targetGene: project?.targetGene || project?.name || "Target Locus",
-        organism: `${project?.organism || "Homo sapiens"} (${project?.genome || "hg38"})`,
-        candidates: formatted.length > 0 ? formatted.slice(0, 10) : undefined,
+        targetGene: project?.targetGene || (project?.inputMode === "sequence" ? "Custom Sequence (No designated locus)" : project?.name || undefined),
+        organism: project?.organism || "Homo sapiens",
+        genome: project?.genome || "hg38",
+        coordinates: coordStr,
+        pamType: project?.pamType ? `SpCas9 (5'-${project.pamType}-3')` : "SpCas9 (5'-NGG-3')",
+        goal: project?.inputText || project?.description || undefined,
+        executiveSummary: reportQuery.data?.executiveSummary || undefined,
+        recommendations: reportQuery.data?.recommendations || undefined,
+        candidates: formatted.slice(0, 10),
       });
       toast.success("TargetX CRISPR Research PDF Report downloaded!");
     } catch (err) {
@@ -510,11 +542,21 @@ export default function Dashboard() {
                           Candidate Evaluation Table
                         </h3>
                         <p className="font-sans text-xs text-zinc-500 mt-0.5">
-                          Ranked by physical sequence quality, homopolymer filtering, and Random Forest surrogate model.
+                          Ranked by physical sequence quality, homopolymer filtering, and Weighted Ensemble surrogate model (50% LGB / 35% GBR / 15% RF).
                         </p>
                       </div>
                       <span className="font-mono text-xs text-zinc-500">
                         {candidates.length} candidate{candidates.length === 1 ? "" : "s"} total
+                      </span>
+                    </div>
+
+                    {/* DeepSpCas9 v2 Research Track Disclaimer Banner */}
+                    <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-indigo-50/60 border border-indigo-200/60 text-[11px] font-sans text-indigo-900 mb-4">
+                      <span className="font-semibold uppercase tracking-wider text-[10px] bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded">
+                        Research Track
+                      </span>
+                      <span>
+                        <strong>DeepSpCas9-inspired CNN v2 — Predicted HEK293T Indel Frequency (%):</strong> Validated on Kim et al. (2019) test partition (r = 0.7861). Unweighted research benchmark; does not alter production ensemble weights (50% LGB / 35% GBR / 15% RF) or candidate ranking.
                       </span>
                     </div>
 
@@ -527,7 +569,8 @@ export default function Dashboard() {
                             <th className="py-3 px-3 font-semibold">ID</th>
                             <th className="py-3 px-3 font-semibold">Protospacer (20-nt + PAM)</th>
                             <th className="py-3 px-3 font-semibold">GC %</th>
-                            <th className="py-3 px-3 font-semibold">RF ML Score</th>
+                            <th className="py-3 px-3 font-semibold">Ensemble Score</th>
+                            <th className="py-3 px-3 font-semibold text-indigo-700">DeepSpCas9 v2 (Indel %)</th>
                             <th className="py-3 px-3 font-semibold">Off-Target</th>
                             <th className="py-3 px-3.5 font-semibold text-right">Quality</th>
                           </tr>
@@ -537,7 +580,14 @@ export default function Dashboard() {
                           {candidates.map((c) => {
                             const spacer = c.guideSequence ? c.guideSequence.slice(0, 20) : "";
                             const pam = c.pamSequence || (c.guideSequence ? c.guideSequence.slice(20) : "NGG");
-                            const rfScore = c.randomForestScore;
+                            const hasEnsemble = c.ensembleScore !== null && c.ensembleScore !== undefined;
+                            const hasRf = c.randomForestScore !== null && c.randomForestScore !== undefined;
+                            const displayScore = hasEnsemble ? c.ensembleScore! : hasRf ? c.randomForestScore! : null;
+                            const scoreTooltip = hasEnsemble
+                              ? `Weighted Ensemble: ${c.ensembleScore!.toFixed(3)}\n• LightGBM (50%): ${c.lightgbmScore !== null && c.lightgbmScore !== undefined ? c.lightgbmScore.toFixed(3) : "N/A"}\n• GBR (35%): ${c.xgboostScore !== null && c.xgboostScore !== undefined ? c.xgboostScore.toFixed(3) : "N/A"}\n• Opt RF (15%): ${c.randomForestScore !== null && c.randomForestScore !== undefined ? c.randomForestScore.toFixed(3) : "N/A"}`
+                              : hasRf
+                              ? `Optimized RF (Single-Model): ${c.randomForestScore!.toFixed(3)} (Ensemble unavailable)`
+                              : "30-mer context required for ML inference";
 
                             return (
                               <tr key={c.id} className="hover:bg-zinc-50/80 transition-colors">
@@ -556,23 +606,46 @@ export default function Dashboard() {
                                 <td className="py-3.5 px-3 font-mono text-zinc-600">
                                   {Math.round((c.gcContent || 0) * 100)}%
                                 </td>
-                                <td className="py-3.5 px-3">
-                                  {rfScore !== null ? (
-                                    <div className="flex items-center gap-2">
-                                      <div className="w-16 h-1.5 bg-zinc-100 rounded-full overflow-hidden">
-                                        <div
-                                          className="h-full bg-[#0F766E] rounded-full"
-                                          style={{ width: `${Math.min(100, Math.max(0, rfScore * 100))}%` }}
-                                        />
+                                <td className="py-3.5 px-3" title={scoreTooltip}>
+                                  {displayScore !== null ? (
+                                    <div>
+                                      <div className="flex items-center gap-2">
+                                        <div className="w-16 h-1.5 bg-zinc-100 rounded-full overflow-hidden">
+                                          <div
+                                            className="h-full bg-[#0F766E] rounded-full"
+                                            style={{ width: `${Math.min(100, Math.max(0, displayScore * 100))}%` }}
+                                          />
+                                        </div>
+                                        <span className="font-mono text-xs font-semibold text-zinc-950">
+                                          {displayScore.toFixed(3)}
+                                        </span>
                                       </div>
-                                      <span className="font-mono text-xs font-semibold text-zinc-950">
-                                        {rfScore.toFixed(3)}
+                                      <span className="text-[10px] font-mono text-zinc-400 block mt-0.5">
+                                        {hasEnsemble
+                                          ? `LGB: ${c.lightgbmScore !== null && c.lightgbmScore !== undefined ? c.lightgbmScore.toFixed(2) : "—"} · GBR: ${c.xgboostScore !== null && c.xgboostScore !== undefined ? c.xgboostScore.toFixed(2) : "—"} · RF: ${c.randomForestScore !== null && c.randomForestScore !== undefined ? c.randomForestScore.toFixed(2) : "—"}`
+                                          : `Single-Model RF: ${displayScore.toFixed(2)}`}
                                       </span>
                                     </div>
                                   ) : (
                                     <span
                                       className="font-mono text-xs text-zinc-400"
-                                      title="30-mer context required for RF inference"
+                                      title="30-mer context required for ML inference"
+                                    >
+                                      N/A
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-3.5 px-3">
+                                  {c.deepSpCas9Score !== null && c.deepSpCas9Score !== undefined ? (
+                                    <div title="DeepSpCas9-inspired CNN v2 — Predicted HEK293T Indel Frequency (%) [Research Benchmark, Kim et al. 2019]">
+                                      <span className="font-mono text-xs font-semibold text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200/70">
+                                        {c.deepSpCas9Score.toFixed(1)}%
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <span
+                                      className="font-mono text-xs text-zinc-400"
+                                      title="Requires complete 30-mer context (4 bp 5' + 20-nt spacer + 3-nt PAM + 3 bp 3')"
                                     >
                                       N/A
                                     </span>
@@ -592,7 +665,7 @@ export default function Dashboard() {
                                   </span>
                                 </td>
                                 <td className="py-3.5 px-3.5 font-mono font-semibold text-zinc-950 text-right">
-                                  {((c.ensembleScore || 0) * 100).toFixed(1)}
+                                  {displayScore !== null ? (displayScore * 100).toFixed(1) : "N/A"}
                                 </td>
                               </tr>
                             );
@@ -641,8 +714,10 @@ export default function Dashboard() {
                     <div className="pt-4 border-t border-zinc-200/60 flex items-center justify-between text-xs font-sans text-zinc-600">
                       <span>Composite Quality:</span>
                       <strong className="text-zinc-950 font-mono">
-                        {topCandidate
-                          ? `${((topCandidate.ensembleScore || 0) * 100).toFixed(1)} / 100`
+                        {topCandidate && (topCandidate.ensembleScore !== null || topCandidate.randomForestScore !== null)
+                          ? `${(((topCandidate.ensembleScore ?? topCandidate.randomForestScore)!) * 100).toFixed(1)} / 100`
+                          : topCandidate
+                          ? "N/A (Context Incomplete)"
                           : "N/A"}
                       </strong>
                     </div>
@@ -688,11 +763,23 @@ export default function Dashboard() {
                               color: "#09090b",
                             }}
                           />
-                          {/* Single Teal Series (#0F766E) for ML + Zinc Neutral for Heuristic */}
+                          {/* Multi-model comparison bars */}
                           <Bar
                             dataKey="randomforest"
                             fill="#0F766E"
-                            name="RandomForest ML (Azimuth Surrogate)"
+                            name="Random Forest (Azimuth Surrogate)"
+                            radius={[6, 6, 0, 0]}
+                          />
+                          <Bar
+                            dataKey="gbr"
+                            fill="#0284c7"
+                            name="Gradient Boosting GBR (Azimuth Surrogate)"
+                            radius={[6, 6, 0, 0]}
+                          />
+                          <Bar
+                            dataKey="lightgbm"
+                            fill="#8b5cf6"
+                            name="LightGBM (Azimuth Surrogate)"
                             radius={[6, 6, 0, 0]}
                           />
                           <Bar
@@ -706,7 +793,7 @@ export default function Dashboard() {
                     </div>
 
                     <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/70 text-[11px] font-sans text-zinc-500 mt-4">
-                      Note: XGBoost and LightGBM models are currently offline in this deployment. Guides lacking complete 30-mer flanking context show N/A (null) without fallback fabrication.
+                      Note: Multi-model scoring is active across Random Forest, Gradient Boosting (GBR), and LightGBM models. Guides lacking complete 30-mer flanking context show N/A (null) without heuristic fallback fabrication.
                     </div>
                   </div>
 
@@ -814,7 +901,7 @@ export default function Dashboard() {
                   </div>
 
                   <p className="text-[11px] font-sans text-zinc-500 text-center mt-6">
-                    Feature contributions derived from empirical CRISPR rules and Random Forest feature vectors.
+                    Feature contributions derived from empirical CRISPR rules and sequence feature vectors.
                   </p>
                 </div>
               </TabsContent>

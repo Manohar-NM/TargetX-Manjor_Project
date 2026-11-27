@@ -134,7 +134,7 @@ export const HeroSequenceCard = memo(function HeroSequenceCard() {
         {/* Model Ensemble Split */}
         <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-zinc-200/60 text-center">
           <div>
-            <span className="text-[12px] font-sans text-zinc-500 block">XGBoost</span>
+            <span className="text-[12px] font-sans text-zinc-500 block">Gradient Boost (GBR)</span>
             <span className="font-mono text-[12px] font-semibold text-zinc-800">0.932</span>
           </div>
           <div className="border-x border-zinc-200/60">

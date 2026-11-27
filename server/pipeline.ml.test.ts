@@ -162,9 +162,9 @@ print(json.dumps(max_diffs))
     expect(score1).not.toBeNull();
     expect(score2).not.toBeNull();
 
-    // Verify against measured prediction values
-    expect(score1!).toBeCloseTo(0.458076, 5);
-    expect(score2!).toBeCloseTo(0.255687, 5);
+    // Verify against measured prediction values (Config 2 Optimized Random Forest)
+    expect(score1!).toBeCloseTo(0.436319, 5);
+    expect(score2!).toBeCloseTo(0.319382, 5);
   });
 
   // ── 5. Error & Failure Modes ──
@@ -323,9 +323,9 @@ print(json.dumps(max_diffs))
     expect(a!.lightgbmScore!).toBeGreaterThanOrEqual(0.0);
     expect(a!.lightgbmScore!).toBeLessThanOrEqual(1.0);
 
-    // Verify ensemble is genuine unweighted mean of individual models (not synthetic meta-model)
-    const expectedMean = (a!.randomForestScore! + a!.xgboostScore! + a!.lightgbmScore!) / 3;
-    expect(Math.abs(a!.ensembleScore! - expectedMean)).toBeLessThan(0.0001);
+    // Verify ensemble is genuine weighted mean of individual models (50% LGB + 35% GBR + 15% RF)
+    const expectedWeighted = 0.50 * a!.lightgbmScore! + 0.35 * a!.xgboostScore! + 0.15 * a!.randomForestScore!;
+    expect(Math.abs(a!.ensembleScore! - expectedWeighted)).toBeLessThan(0.0001);
 
     // Verify separate scores in maps
     expect(result.scores.get("guide_a")).toBe(a?.randomForestScore);

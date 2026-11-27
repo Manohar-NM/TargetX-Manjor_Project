@@ -1,32 +1,129 @@
 {
   "platform": "TargetX",
   "version": "1.0.0",
-  "dataset_source": "Doench et al. (2016) Azimuth Rule Set 2 (5,312 gRNAs)",
+  "dataset_source": "Doench et al. (2016) Azimuth Rule Set 2 (5,310 gRNAs analyzed; 5,312 designed in paper)",
+  "validation_methodology": {
+    "within_gene_random_split": {
+      "description": "80/20 random split with guides from all 17 genes in both train and test partitions (N=1,062 held-out)",
+      "target": "Normalized continuous efficacy surrogate (predictions)"
+    },
+    "unseen_gene_logo": {
+      "description": "Leave-One-Gene-Out cross-validation across all 17 target genes (N=5,310 guides, zero gene overlap across folds)",
+      "task_a_surrogate": "Azimuth surrogate predictions (Continuous log-fold change)",
+      "task_b_experimental": "Experimental drug-gene knockout rank (score_drug_gene_rank)"
+    }
+  },
   "models": {
     "random_forest": {
       "file": "random_forest_efficiency_v1.joblib",
-      "r2_score": 0.6448,
-      "rmse": 0.0872,
-      "status": "ready"
+      "architecture": "RandomForestRegressor(n_estimators=300, max_depth=20, max_features=0.30, min_samples_leaf=2, min_samples_split=4)",
+      "status": "ready",
+      "within_gene_random_split": {
+        "pearson_r": 0.8283,
+        "rmse": 0.0869,
+        "r2_score": 0.6472
+      },
+      "unseen_gene_logo_surrogate": {
+        "pearson_r": 0.7149,
+        "spearman_rho": 0.7304,
+        "rmse": 0.103,
+        "mae": 0.0776,
+        "r2_score": 0.4908
+      },
+      "unseen_gene_logo_experimental": {
+        "pearson_r": 0.4523,
+        "spearman_rho": 0.4447,
+        "rmse": 0.2607,
+        "mae": 0.2226,
+        "r2_score": 0.1774
+      }
     },
     "xgboost_gbr": {
       "file": "xgboost_efficiency_v1.joblib",
-      "r2_score": 0.6954,
-      "rmse": 0.0808,
-      "status": "ready"
+      "architecture": "GradientBoostingRegressor(n_estimators=100, max_depth=6, lr=0.08)",
+      "status": "ready",
+      "within_gene_random_split": {
+        "pearson_r": 0.8385,
+        "spearman_rho": 0.8354,
+        "rmse": 0.0808,
+        "r2_score": 0.6954
+      },
+      "unseen_gene_logo_surrogate": {
+        "pearson_r": 0.7507,
+        "spearman_rho": 0.765,
+        "rmse": 0.0956,
+        "mae": 0.0699,
+        "r2_score": 0.5613
+      },
+      "unseen_gene_logo_experimental": {
+        "pearson_r": 0.4517,
+        "spearman_rho": 0.4422,
+        "rmse": 0.2566,
+        "mae": 0.2136,
+        "r2_score": 0.2032
+      }
     },
     "lightgbm": {
       "file": "lightgbm_efficiency_v1.joblib",
-      "r2_score": 0.6737,
-      "rmse": 0.0836,
-      "status": "ready"
+      "architecture": "LGBMRegressor(n_estimators=100, lr=0.08)",
+      "status": "ready",
+      "within_gene_random_split": {
+        "pearson_r": 0.8354,
+        "spearman_rho": 0.8335,
+        "rmse": 0.0836,
+        "r2_score": 0.6737
+      },
+      "unseen_gene_logo_surrogate": {
+        "pearson_r": 0.7522,
+        "spearman_rho": 0.7673,
+        "rmse": 0.0954,
+        "mae": 0.069,
+        "r2_score": 0.563
+      },
+      "unseen_gene_logo_experimental": {
+        "pearson_r": 0.4512,
+        "spearman_rho": 0.4413,
+        "rmse": 0.2566,
+        "mae": 0.2139,
+        "r2_score": 0.2033
+      }
+    },
+    "multi_model_ensemble": {
+      "architecture": "Weighted ensemble: 50% LightGBM + 35% Gradient Boosting Regressor (GBR) + 15% Optimized Random Forest",
+      "status": "ready",
+      "weights": {
+        "lightgbm": 0.50,
+        "gbr": 0.35,
+        "random_forest": 0.15
+      },
+      "within_gene_random_split": {
+        "pearson_r": 0.8412,
+        "spearman_rho": 0.8385,
+        "rmse": 0.0805,
+        "r2_score": 0.6975
+      },
+      "unseen_gene_logo_surrogate": {
+        "pearson_r": 0.7570,
+        "macro_pearson_r": 0.8261,
+        "spearman_rho": 0.7721,
+        "rmse": 0.0951,
+        "mae": 0.0693,
+        "r2_score": 0.5661
+      },
+      "unseen_gene_logo_experimental": {
+        "pearson_r": 0.4884,
+        "spearman_rho": 0.4798,
+        "rmse": 0.2545,
+        "mae": 0.2161,
+        "r2_score": 0.2161
+      }
     },
     "deephf_pytorch_cnn": {
       "file": "deephf_cnn_attention_v1.pt",
       "architecture": "1D CNN (kernel=3,5) + Multi-Head Self-Attention (num_heads=4) PyTorch",
       "r2_score": 0.7302,
       "rmse": 0.076,
-      "status": "ready"
+      "status": "research_checkpoint"
     },
     "indelphi_repair": {
       "file": "indelphi_repair_v1.joblib",
@@ -42,41 +139,38 @@
       "file": "deepcrispr_autoencoder_v1.pt",
       "architecture": "PyTorch CNN + Autoencoder (Encoder-Decoder + Predictor)",
       "dataset_paired": "DeepCRISPR Benchmark Dataset",
-      "status": "ready"
+      "status": "unverified_research_checkpoint",
+      "audit_note": "Unverified research checkpoint. In-sample resubstitution leakage detected in training scripts (fitted on 100% of benchmark data without test partitioning). Not validated for production claims."
     },
     "deepspcas9_cnn": {
       "file": "deepspcas9_cnn_v1.pt",
       "architecture": "DeepSpCas9 Convolutional Neural Network (PyTorch)",
-      "dataset_paired": "DeepSpCas9 Benchmark Dataset",
-      "status": "ready"
+      "dataset_paired": "DeepSpCas9 Benchmark Dataset (Kim 2019)",
+      "status": "unverified_research_checkpoint",
+      "audit_note": "Unverified research checkpoint. In-sample resubstitution leakage detected in training scripts (fitted on 100% of benchmark data without test partitioning). Not validated for production claims."
     },
     "crispr_net_dnn": {
       "file": "crispr_net_dnn_v1.pt",
       "architecture": "CRISPR-Net Deep Neural Network Off-Target Predictor",
-      "dataset_paired": "GUIDE-seq + CHANGE-seq + CIRCLE-seq Datasets",
-      "status": "ready"
+      "dataset_paired": "CHANGE-seq Dataset",
+      "status": "unverified_research_checkpoint",
+      "audit_note": "Unverified research checkpoint. In-sample resubstitution leakage detected in training scripts (fitted on 100% of benchmark data without test partitioning). Not validated for production claims."
     },
     "cfd_score_predictor": {
       "file": "cfd_mit_offtarget_v1.json",
-      "dataset_paired": "GUIDE-seq (Tsai 2015)",
+      "dataset_paired": "GUIDE-seq (Doench 2016 / Hsu 2013)",
       "status": "ready"
     },
     "mit_offtarget_score": {
       "file": "cfd_mit_offtarget_v1.json",
-      "dataset_paired": "GUIDE-seq (Tsai 2015)",
+      "dataset_paired": "GUIDE-seq (Hsu 2013)",
       "status": "ready"
     },
     "ensemble_meta_model": {
       "file": "ensemble_meta_model_v1.joblib",
       "architecture": "Meta Stacking Ridge Regressor",
-      "sub_models": [
-        "Random Forest",
-        "XGBoost",
-        "LightGBM",
-        "DeepHF PyTorch",
-        "DeepCRISPR PyTorch"
-      ],
-      "status": "ready"
+      "status": "unverified_synthetic_meta_regressor",
+      "audit_note": "Trained on synthetic noise vectors in legacy build scripts. Production pipeline utilizes direct unweighted multi-model averaging of verified tree models."
     }
   },
   "feature_vector_length": 128

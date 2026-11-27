@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
 TargetX — Multi-Model On-Target Efficiency Inference Runner
-Phase 1: Controlled Multi-Model ML Inference Adapter (RF, XGBoost, LightGBM)
+Phase 2.4: Weighted Multi-Model ML Inference Adapter (50% LightGBM, 35% GBR, 15% Opt RF)
 
 Loads and executes batch inference for verified models sharing the 128-dim
 biological feature encoder trained on Doench et al. (2016) Azimuth Rule Set 2:
-1. Random Forest (models/random_forest_efficiency_v1.joblib)
-2. XGBoost / Gradient Boosting (models/xgboost_efficiency_v1.joblib)
+1. Optimized Random Forest (models/random_forest_efficiency_v1.joblib)
+2. Gradient Boosting Regressor (models/xgboost_efficiency_v1.joblib)
 3. LightGBM (models/lightgbm_efficiency_v1.joblib)
 
 Input: JSON via stdin:
@@ -245,14 +245,34 @@ def main():
                         lgb_score = round(val, 6)
                         valid_scores.append(lgb_score)
 
-                # Genuine arithmetic mean ensemble across operational models (no synthetic weights)
-                ens_score = round(float(np.mean(valid_scores)), 6) if valid_scores else None
+                # Scientific Weighted Ensemble (Phase 2.4 Option B: 50% LightGBM, 35% GBR, 15% Opt RF)
+                # Fault-tolerant normalization: if any model fails or is offline, dynamically renormalize weights
+                base_weights = {
+                    "lightgbm": 0.50,
+                    "xgboost": 0.35,
+                    "randomForest": 0.15
+                }
+
+                active_scores = {}
+                if lgb_score is not None:
+                    active_scores["lightgbm"] = lgb_score
+                if xgb_score is not None:
+                    active_scores["xgboost"] = xgb_score
+                if rf_score is not None:
+                    active_scores["randomForest"] = rf_score
+
+                if active_scores:
+                    total_weight = sum(base_weights[k] for k in active_scores)
+                    ens_val = sum(active_scores[k] * (base_weights[k] / total_weight) for k in active_scores)
+                    ens_score = round(float(ens_val), 6)
+                else:
+                    ens_score = None
 
                 results[result_idx]["randomForestScore"] = rf_score
                 results[result_idx]["xgboostScore"] = xgb_score
                 results[result_idx]["lightgbmScore"] = lgb_score
                 results[result_idx]["ensembleScore"] = ens_score
-                results[result_idx]["status"] = "ok" if valid_scores else "inference_failed"
+                results[result_idx]["status"] = "ok" if active_scores else "inference_failed"
 
         output = {
             "status": "success",

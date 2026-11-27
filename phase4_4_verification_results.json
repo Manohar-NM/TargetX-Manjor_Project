@@ -1,0 +1,455 @@
+[
+  {
+    "task": "Canonical DNA Sanitization",
+    "category": "Input Validation",
+    "status": "PASSED",
+    "details": "Correctly normalized whitespace, converted to uppercase, validated 74 nt",
+    "metrics": {
+      "length": 74
+    }
+  },
+  {
+    "task": "FASTA Parsing",
+    "category": "Input Validation",
+    "status": "PASSED",
+    "details": "Parsed header and concatenated multiline sequence correctly",
+    "metrics": {
+      "header": "gi|12345|ref|NM_001| Human TP53 gene snippet",
+      "length": 99
+    }
+  },
+  {
+    "task": "Ambiguous IUPAC Rejection",
+    "category": "Input Validation",
+    "status": "PASSED",
+    "details": "Ambiguous base 'N' rejected without heuristic coercion",
+    "metrics": {
+      "error": "Invalid nucleotide character(s) detected: [N]. Only canonical DNA nucleotides (A, C, G, T) are accepted for precise gRNA design. Ambiguous IUPAC symbols are rejected."
+    }
+  },
+  {
+    "task": "Short Sequence (<23nt) Rejection",
+    "category": "Input Validation",
+    "status": "PASSED",
+    "details": "Short sequence (< 23 nt) correctly rejected",
+    "metrics": {
+      "length": 16,
+      "error": "Sequence length (16 nt) is shorter than the minimum 23 nt required for SpCas9 protospacer (20 nt) + PAM (3 nt)."
+    }
+  },
+  {
+    "task": "Dual-Strand PAM Detection",
+    "category": "PAM Analysis",
+    "status": "PASSED",
+    "details": "Found 6 total PAM sites (2 forward (+), 4 reverse (-))",
+    "metrics": {
+      "total": 6,
+      "fwd": 2,
+      "rev": 4
+    }
+  },
+  {
+    "task": "30-mer Full Context Extraction (+ strand)",
+    "category": "Context Generation",
+    "status": "PASSED",
+    "details": "Extracted exact 30-mer: AAAAGACTACGATCGATCGATCGATGGCCC",
+    "metrics": {
+      "guideSequence": "GACTACGATCGATCGATCGA",
+      "pamSequence": "TGG",
+      "sequence30": "AAAAGACTACGATCGATCGATCGATGGCCC",
+      "length": 30
+    }
+  },
+  {
+    "task": "Boundary Context Nullification",
+    "category": "Context Generation",
+    "status": "PASSED",
+    "details": "Guide within 4 nt of 5' boundary correctly received sequence30: null without heuristic fallback",
+    "metrics": {
+      "protospacerStart": 1,
+      "hasFullContext": false,
+      "sequence30": null
+    }
+  },
+  {
+    "task": "Weighted Ensemble Parity (50% LGB + 35% GBR + 15% RF)",
+    "category": "ML Inference",
+    "status": "PASSED",
+    "details": "RF: 0.564561, GBR/XGB: 0.611211, LGB: 0.599262 -> Observed Ens: 0.598239, Expected Ens: 0.598239 (Delta: 0.00000000)",
+    "metrics": {
+      "rf": 0.564561,
+      "xgb": 0.611211,
+      "lgb": 0.599262,
+      "observedEnsemble": 0.598239,
+      "expectedEnsemble": 0.598239,
+      "delta": 0
+    }
+  },
+  {
+    "task": "Invalid / Missing Sequence Rejection in ML Subprocess",
+    "category": "ML Inference",
+    "status": "PASSED",
+    "details": "All invalid, truncated, or ambiguous 30-mers returned null across all models without synthetic fallback",
+    "metrics": {
+      "statuses": [
+        {
+          "id": "gRNA_NO_SEQ",
+          "status": "missing_sequence"
+        },
+        {
+          "id": "gRNA_SHORT_SEQ",
+          "status": "invalid_length_8_expected_30"
+        },
+        {
+          "id": "gRNA_AMBIGUOUS_SEQ",
+          "status": "invalid_bases_N"
+        }
+      ]
+    }
+  },
+  {
+    "task": "Project Submission (Sequence Mode)",
+    "category": "Workflow E2E",
+    "status": "PASSED",
+    "details": "Created project #192 in Aiven MySQL",
+    "metrics": {
+      "projectId": 192
+    }
+  },
+  {
+    "task": "Pipeline Execution Trigger",
+    "category": "Workflow E2E",
+    "status": "PASSED",
+    "details": "Triggered pipeline execution for project #192",
+    "metrics": {
+      "runResult": {
+        "success": true,
+        "projectId": 192
+      }
+    }
+  },
+  {
+    "task": "Pipeline Execution Completion",
+    "category": "Workflow E2E",
+    "status": "PASSED",
+    "details": "Pipeline completed in 7301 ms (13 polling cycles)",
+    "metrics": {
+      "durationMs": 7301
+    }
+  },
+  {
+    "task": "Stage Record Count",
+    "category": "Pipeline Stages",
+    "status": "PASSED",
+    "details": "Retrieved 9 stage records from database (Expected 8 or 9)",
+    "metrics": {
+      "count": 9
+    }
+  },
+  {
+    "task": "Stage Sequence & Status Order (Stages 0-7)",
+    "category": "Pipeline Stages",
+    "status": "PASSED",
+    "details": "All 8 active stages (0..7) executed sequentially and transitioned to 'complete'",
+    "metrics": {
+      "stages": [
+        {
+          "order": 0,
+          "name": "ai_understanding",
+          "status": "complete",
+          "summary": "Sequence verified: Custom DNA (254 bp). Format: Canonical DN..."
+        },
+        {
+          "order": 1,
+          "name": "gene_id",
+          "status": "complete",
+          "summary": "Locus resolved: Custom DNA (seq:1-254), Sequence Length: 254..."
+        },
+        {
+          "order": 2,
+          "name": "pam_detection",
+          "status": "complete",
+          "summary": "Detected 41 canonical SpCas9 (NGG) PAM sites (10 forward (+)..."
+        },
+        {
+          "order": 3,
+          "name": "grna_generation",
+          "status": "complete",
+          "summary": "Generated 41 candidate gRNAs (20-nt protospacer + NGG PAM in..."
+        },
+        {
+          "order": 4,
+          "name": "efficiency",
+          "status": "complete",
+          "summary": "On-Target Efficiency analysis complete: Sequence Quality Heu..."
+        },
+        {
+          "order": 5,
+          "name": "offtarget",
+          "status": "complete",
+          "summary": "Off-target genome alignment: Not assessed (input sequence la..."
+        },
+        {
+          "order": 6,
+          "name": "explainability",
+          "status": "complete",
+          "summary": "Empirical sequence feature attribution generated based on Ru..."
+        },
+        {
+          "order": 7,
+          "name": "ranking",
+          "status": "complete",
+          "summary": "Report generated: TargetX CRISPR Analysis Report — Custom DN..."
+        }
+      ]
+    }
+  },
+  {
+    "task": "Stage 8 Architectural Audit Note",
+    "category": "Pipeline Stages",
+    "status": "WARNING",
+    "details": "Stage 8 ('report') exists in stageNames but is un-updated (status: 'pending'). Frontend and tests consume slice(0, 8).",
+    "metrics": {
+      "stage8": {
+        "id": 683,
+        "projectId": 192,
+        "stageName": "report",
+        "status": "pending",
+        "stageOrder": 8,
+        "inputSummary": null,
+        "outputSummary": null,
+        "outputData": null,
+        "startedAt": "2026-11-16T04:45:29.000Z",
+        "completedAt": null,
+        "error": null
+      }
+    }
+  },
+  {
+    "task": "Candidate Generation & Persistence",
+    "category": "Candidate Pool",
+    "status": "PASSED",
+    "details": "Generated and persisted 41 gRNA candidates in Aiven MySQL",
+    "metrics": {
+      "candidateCount": 41
+    }
+  },
+  {
+    "task": "Top Candidate Integrity",
+    "category": "Candidate Pool",
+    "status": "PASSED",
+    "details": "Rank 1: gRNA_01 (TCGACGCTAGGATCTGACTG) Strand: -",
+    "metrics": {
+      "id": 1148,
+      "guideName": "gRNA_01",
+      "guideSequence": "TCGACGCTAGGATCTGACTG",
+      "pamSequence": "CGG",
+      "strand": "-",
+      "gcContent": 0.55,
+      "rfScore": 0.583192,
+      "xgbScore": 0.709716,
+      "lgbScore": 0.628054,
+      "ensScore": 0.649906,
+      "offTargetRisk": "unassessed"
+    }
+  },
+  {
+    "task": "Off-Target Risk Unassessed Safeguard",
+    "category": "Off-Target Safeguard",
+    "status": "PASSED",
+    "details": "All candidates strictly report offTargetRisk='unassessed' (no synthetic off-target sites or pseudo-alignment fabricated)",
+    "metrics": {
+      "sampleRisk": "unassessed",
+      "totalSites": 0
+    }
+  },
+  {
+    "task": "Context-Aware ML Scoring Integrity",
+    "category": "ML Inference",
+    "status": "PASSED",
+    "details": "40 guides with complete 30-mer context scored; 1 boundary guides received explicit null",
+    "metrics": {
+      "scoredGuides": 40,
+      "nullContextGuides": 1
+    }
+  },
+  {
+    "task": "Empirical Feature Attribution Persistence",
+    "category": "Explainability",
+    "status": "PASSED",
+    "details": "Persisted 4 empirical feature attribution rows for top candidate",
+    "metrics": {
+      "features": [
+        {
+          "name": "gc_content",
+          "avgShap": 0.25,
+          "avgVal": 0.55
+        },
+        {
+          "name": "poly_t_absence",
+          "avgShap": 0.1,
+          "avgVal": 0
+        },
+        {
+          "name": "position_20_guanine",
+          "avgShap": 0.1,
+          "avgVal": 1
+        },
+        {
+          "name": "homopolymer_stability",
+          "avgShap": 0.05,
+          "avgVal": 2
+        }
+      ]
+    }
+  },
+  {
+    "task": "Report Persistence & Content",
+    "category": "Report Generation",
+    "status": "PASSED",
+    "details": "Generated report: \"TargetX CRISPR Analysis Report — Custom DNA Target\"",
+    "metrics": {
+      "title": "TargetX CRISPR Analysis Report — Custom DNA Target",
+      "methodology": "Dual-Strand SpCas9 Target Identification + Deterministic Sequence Quality Heuristic",
+      "executiveSummary": "Successfully processed Custom DNA (254 bp). Identified 41 valid gRNA candidates. Top guide gRNA_01 (...",
+      "recommendations": "Proceed to bench validation with Top-3 candidates (gRNA_01, gRNA_02, gRNA_03). Verify target locus with SpCas9 enzyme."
+    }
+  },
+  {
+    "task": "Gene Mode Target Resolution",
+    "category": "Workflow E2E",
+    "status": "PASSED",
+    "details": "Successfully resolved gene TP53, analyzed sequence, generated 41 candidates",
+    "metrics": {
+      "candidateCount": 41
+    }
+  },
+  {
+    "task": "Zero PAM Site Clean Handling",
+    "category": "Robustness",
+    "status": "PASSED",
+    "details": "Cleanly completed with 0 candidates, zero artificial guide fabrication, recommended alternative Cas12a in report",
+    "metrics": {
+      "status": "complete",
+      "candidateCount": 0,
+      "recommendation": "Consider targeting with an alternative CRISPR endonuclease (e.g. Cas12a/Cpf1 for T-rich PAMs) as no SpCas9 NGG sites are present."
+    }
+  },
+  {
+    "task": "Invalid DNA Input Error Handling",
+    "category": "Robustness",
+    "status": "PASSED",
+    "details": "Invalid nucleotide sequence marked Stage 0 as error and set project status to error cleanly",
+    "metrics": {
+      "projectStatus": "error",
+      "stage0Status": "error",
+      "errorSummary": "Invalid nucleotide character(s) detected: [Z, 1, 2, 3, 4, !]. Only canonical DNA nucleotides (A, C, G, T) are accepted for precise gRNA design. Ambiguous IUPAC symbols are rejected."
+    }
+  },
+  {
+    "task": "Python Subprocess Fault-Tolerance",
+    "category": "Robustness",
+    "status": "PASSED",
+    "details": "Missing/failed Python binary gracefully caught: returns null scores without throwing or crashing host process",
+    "metrics": {
+      "success": false,
+      "score": null,
+      "error": "Spawn error: spawn non_existent_python_binary_xyz_404 ENOENT"
+    }
+  },
+  {
+    "task": "Research Models Inactivity Safeguard",
+    "category": "Scientific Governance",
+    "status": "PASSED",
+    "details": "Confirmed 0 research checkpoints (DeepSpCas9 v1/v2, DeepCRISPR, CRISPR-Net, DeepHF) are invoked in live production pipeline",
+    "metrics": {
+      "checkedCheckpoints": [
+        "deepspcas9_cnn_v1.pt",
+        "deepspcas9_cnn_v2.pt",
+        "deepcrispr_autoencoder_v1.pt",
+        "crispr_net_dnn_v1.pt",
+        "deephf_cnn_attention_v1.pt"
+      ],
+      "activeInvocationsCount": 0
+    }
+  },
+  {
+    "task": "Dashboard Stats Query (projects.stats)",
+    "category": "Dashboard & History",
+    "status": "PASSED",
+    "details": "Aggregated stats for project #192: 41 candidates, avgEnsembleScore: 0.496",
+    "metrics": {
+      "stats": {
+        "totalCandidates": 41,
+        "avgEnsembleScore": 0.4959825499999999,
+        "avgGcContent": 0.5560975609756098,
+        "highConfidence": "21",
+        "lowOfftargetRisk": "0"
+      }
+    }
+  },
+  {
+    "task": "Dashboard Recent Projects Query (projects.list)",
+    "category": "Dashboard & History",
+    "status": "PASSED",
+    "details": "Retrieved 4 user projects including test project #192",
+    "metrics": {
+      "count": 4
+    }
+  },
+  {
+    "task": "Dashboard Candidates Query (candidates.list)",
+    "category": "Dashboard & History",
+    "status": "PASSED",
+    "details": "Retrieved 41 candidate guides for dashboard candidate table",
+    "metrics": {
+      "candidateCount": 41
+    }
+  },
+  {
+    "task": "Dashboard Feature Attribution Query (shap.summary)",
+    "category": "Dashboard & History",
+    "status": "PASSED",
+    "details": "Retrieved 4 feature attribution weights for dashboard explainability panel",
+    "metrics": {
+      "featuresCount": 4
+    }
+  },
+  {
+    "task": "PDF Terminology - Empirical Attribution vs SHAP",
+    "category": "PDF Report",
+    "status": "PASSED",
+    "details": "PDF report cleanly presents Sequence Feature Attribution without misleading SHAP claims",
+    "metrics": {
+      "hasEmpiricalTerm": true,
+      "hasShapMentionInPdf": false
+    }
+  },
+  {
+    "task": "PDF Model Ensemble Disclosure",
+    "category": "PDF Report",
+    "status": "PASSED",
+    "details": "PDF report explicitly discloses 50% LightGBM + 35% GBR + 15% Optimized Random Forest",
+    "metrics": {
+      "hasModelEnsembleDisclosure": true
+    }
+  },
+  {
+    "task": "PDF Off-Target Unassessed Disclaimer",
+    "category": "PDF Report",
+    "status": "PASSED",
+    "details": "PDF report explicitly discloses that off-target risk is unassessed without genome-wide reference indexing",
+    "metrics": {
+      "hasOffTargetDisclaimer": true
+    }
+  },
+  {
+    "task": "PDF Azimuth Surrogate & LOGO Validation Disclosure",
+    "category": "PDF Report",
+    "status": "PASSED",
+    "details": "PDF report explicitly discloses LOGO unseen-gene validation (r = 0.757) and continuous surrogate nature of predictions",
+    "metrics": {
+      "hasAzimuthSurrogateDisclosure": true
+    }
+  }
+]

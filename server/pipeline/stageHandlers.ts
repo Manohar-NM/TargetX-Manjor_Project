@@ -5,7 +5,12 @@ import {
   extractAndRankGrnaCandidates,
   ProcessedGrnaCandidate,
 } from "./dnaProcessor";
-import { predictRandomForestScores, MlPredictionBatchResult } from "./mlPredictor";
+import {
+  predictRandomForestScores,
+  MlPredictionBatchResult,
+  predictDeepSpCas9Scores,
+  DeepSpCas9BatchResult,
+} from "./mlPredictor";
 
 /**
  * TargetX Backend Pipeline Stage Handler — Phase 2 Real DNA Processing
@@ -62,33 +67,7 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
   const { projectId, inputText, inputMode } = options;
   console.log(`[Pipeline Engine] Starting 8-stage analysis for Project #${projectId} (Mode: ${inputMode})`);
 
-  // Create stage tracking records in DB if not exist
-  let stages = await db.getPipelineStages(projectId);
-  const stageNames = [
-    "ai_understanding",
-    "gene_id",
-    "pam_detection",
-    "grna_generation",
-    "efficiency",
-    "offtarget",
-    "explainability",
-    "ranking",
-    "report",
-  ];
-
-  if (stages.length === 0) {
-    for (let i = 0; i < stageNames.length; i++) {
-      await db.createPipelineStage({
-        projectId,
-        stageName: stageNames[i],
-        stageOrder: i,
-      });
-    }
-    stages = await db.getPipelineStages(projectId);
-  }
-
-  // Update Project status to running
-  await db.updateProjectStatus(projectId, "running");
+  let stages: Awaited<ReturnType<typeof db.getPipelineStages>> = [];
 
   // Helper to mark stage progress
   const updateStage = async (
@@ -109,9 +88,35 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
   };
 
   try {
+    // Create stage tracking records in DB if not exist
+    stages = await db.getPipelineStages(projectId);
+    const stageNames = [
+      "ai_understanding",
+      "gene_id",
+      "pam_detection",
+      "grna_generation",
+      "efficiency",
+      "offtarget",
+      "explainability",
+      "ranking",
+    ];
+
+    if (stages.length === 0) {
+      for (let i = 0; i < stageNames.length; i++) {
+        await db.createPipelineStage({
+          projectId,
+          stageName: stageNames[i],
+          stageOrder: i,
+        });
+      }
+      stages = await db.getPipelineStages(projectId);
+    }
+
+    // Update Project status to running
+    await db.updateProjectStatus(projectId, "running");
+
     // ── STAGE 1: AI Understanding & Input Sanitization ──
     await updateStage(0, "running");
-    await new Promise((r) => setTimeout(r, 300));
 
     let targetSequence = "";
     let targetSymbol = "Custom Sequence";
@@ -164,7 +169,6 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
 
     // ── STAGE 2: Gene ID & Locus Retrieval ──
     await updateStage(1, "running");
-    await new Promise((r) => setTimeout(r, 300));
 
     const geneSummary = `Locus resolved: ${targetSymbol} (${targetLocus}), Sequence Length: ${targetSequence.length} bp`;
     await updateStage(1, "complete", geneSummary, {
@@ -177,7 +181,6 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
 
     // ── STAGE 3: Dual-Strand SpCas9 PAM Detection ──
     await updateStage(2, "running");
-    await new Promise((r) => setTimeout(r, 400));
 
     const pamMatches = findSpCas9PamSites(targetSequence);
     const forwardCount = pamMatches.filter((p) => p.strand === "+").length;
@@ -193,7 +196,6 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
 
     // ── STAGE 4: gRNA Candidate Generation ──
     await updateStage(3, "running");
-    await new Promise((r) => setTimeout(r, 400));
 
     const candidates: ProcessedGrnaCandidate[] = extractAndRankGrnaCandidates(targetSequence);
 
@@ -202,7 +204,6 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
 
     // ── STAGE 5: On-Target Efficiency (Empirical Heuristic + ML Azimuth Surrogate) ──
     await updateStage(4, "running");
-    await new Promise((r) => setTimeout(r, 500));
 
     // Execute Multi-Model ML inference (RF, XGBoost, LightGBM) for candidates with complete 30-mer context
     const candidatesWithContext = candidates.filter((c) => c.hasFullContext && c.sequence30);
@@ -214,6 +215,7 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
       lightgbmScores: new Map(),
       ensembleScores: new Map(),
       details: [],
+      predictions: [],
       inferenceTimeMs: 0,
     };
 
@@ -225,6 +227,28 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
       } catch (mlErr) {
         console.warn("[Pipeline Stage 5] ML predictor execution exception:", mlErr);
         mlResults.error = (mlErr as Error).message;
+      }
+    }
+
+    // Execute DeepSpCas9 v2 research model inference (independent auxiliary track)
+    let deepSpCas9Results: DeepSpCas9BatchResult = {
+      success: false,
+      model: "deepspcas9_cnn_v2.pt",
+      scores: new Map(),
+      details: [],
+      predictions: [],
+      summary: { total: 0, scored: 0, failed: 0 },
+      inferenceTimeMs: 0,
+    };
+
+    if (candidatesWithContext.length > 0) {
+      try {
+        deepSpCas9Results = await predictDeepSpCas9Scores(
+          candidatesWithContext.map((c) => ({ id: c.guideName, sequence30: c.sequence30! }))
+        );
+      } catch (deepErr) {
+        console.warn("[Pipeline Stage 5] DeepSpCas9 research predictor execution exception:", deepErr);
+        deepSpCas9Results.error = (deepErr as Error).message;
       }
     }
 
@@ -244,11 +268,19 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
           cand.ensembleScore = null;
           cand.mlStatus = "inference_failed";
         }
+
+        // Auxiliary research track: DeepSpCas9 v2 predicted indel frequency (%)
+        if (deepSpCas9Results.success) {
+          cand.deepSpCas9Score = deepSpCas9Results.scores.get(cand.guideName) ?? null;
+        } else {
+          cand.deepSpCas9Score = null;
+        }
       } else {
         cand.randomForestScore = null;
         cand.xgboostScore = null;
         cand.lightgbmScore = null;
         cand.ensembleScore = null;
+        cand.deepSpCas9Score = null;
         cand.mlStatus = "incomplete_context";
       }
     }
@@ -271,6 +303,7 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
           lightgbmScore: cand.lightgbmScore ?? null,
           randomForestScore: cand.randomForestScore ?? null,
           ensembleScore: cand.ensembleScore ?? null,
+          deepSpCas9Score: cand.deepSpCas9Score ?? null,
         },
         finalRank: cand.finalRank,
         confidence: cand.confidence,
@@ -315,7 +348,13 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
         ? (scoredMlCandidates.reduce((sum, c) => sum + (c.ensembleScore ?? 0), 0) / scoredMlCandidates.length).toFixed(3)
         : "N/A";
 
-    const effSummary = `On-Target Efficiency analysis complete: Sequence Quality Heuristic (Mean: ${avgHeuristic}/100), Multi-Model ML Ensemble (RF: ${avgRfScore}, XGB: ${avgXgbScore}, LGB: ${avgLgbScore}, Ens: ${avgEnsembleScore}, Scored: ${scoredMlCandidates.length}/${candidates.length} guides with complete 30-mer context).`;
+    const scoredDeepSpCas9 = candidates.filter((c) => c.deepSpCas9Score !== null);
+    const avgDeepSpCas9 =
+      scoredDeepSpCas9.length > 0
+        ? (scoredDeepSpCas9.reduce((sum, c) => sum + (c.deepSpCas9Score ?? 0), 0) / scoredDeepSpCas9.length).toFixed(1)
+        : "N/A";
+
+    const effSummary = `On-Target Efficiency analysis complete: Sequence Quality Heuristic (Mean: ${avgHeuristic}/100), Multi-Model ML Ensemble (RF: ${avgRfScore}, XGB: ${avgXgbScore}, LGB: ${avgLgbScore}, Ens: ${avgEnsembleScore}, Scored: ${scoredMlCandidates.length}/${candidates.length} guides with complete 30-mer context). Research Benchmark: DeepSpCas9 v2 Mean Indel ${avgDeepSpCas9}% (Scored: ${scoredDeepSpCas9.length}/${candidates.length}).`;
     await updateStage(4, "complete", effSummary, {
       candidateCount: candidates.length,
       averageHeuristicScore: avgHeuristic,
@@ -331,11 +370,17 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
         lightgbm: "lightgbm_efficiency_v1.joblib",
       },
       mlStatus: mlResults.success ? "success" : "degraded",
+      deepSpCas9Research: {
+        model: "deepspcas9_cnn_v2.pt",
+        target: "HEK293T Physical Indel Frequency (%)",
+        status: deepSpCas9Results.success ? "success" : "unavailable",
+        averageScore: avgDeepSpCas9,
+        scoredCount: scoredDeepSpCas9.length,
+      },
     });
 
     // ── STAGE 6: Off-Target Analysis ──
     await updateStage(5, "running");
-    await new Promise((r) => setTimeout(r, 400));
 
     const offtargetSummary = `Off-target genome alignment: Not assessed (input sequence lacks indexed whole-genome reference; no synthetic sites fabricated). Specificity status: unassessed.`;
     await updateStage(5, "complete", offtargetSummary, {
@@ -344,9 +389,8 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
       assessment: "unassessed",
     });
 
-    // ── STAGE 7: Explainability & Feature Attribution ──
+    // ── STAGE 7: Explainability & Empirical Feature Attribution ──
     await updateStage(6, "running");
-    await new Promise((r) => setTimeout(r, 400));
 
     if (savedCandidates.length > 0) {
       const topCand = savedCandidates[0];
@@ -389,12 +433,13 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
       }
     }
 
-    const shapSummary = `Sequence feature attribution generated based on empirical CRISPR rules (GC balance, termination signals, seed nucleotides).`;
-    await updateStage(6, "complete", shapSummary, { attributionMethod: "Deterministic feature attribution" });
+    const attributionSummary = `Empirical sequence feature attribution generated based on Rule Set 2 weights (GC balance, termination signals, seed nucleotides).`;
+    await updateStage(6, "complete", attributionSummary, {
+      attributionMethod: "Empirical Feature Attribution (Rule Set 2 Weights)",
+    });
 
     // ── STAGE 8: Ranking & Final Report Generation ──
     await updateStage(7, "running");
-    await new Promise((r) => setTimeout(r, 300));
 
     const reportTitle = `TargetX CRISPR Analysis Report — ${targetSymbol} Target`;
     const topGuideInfo =

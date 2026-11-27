@@ -57,9 +57,9 @@ export default function Home() {
 
                 {/* 3. Paragraph (40px bottom margin -> mb-10) */}
                 <p className="font-sans text-base md:text-lg text-zinc-600 leading-relaxed max-w-[56ch] mb-10">
-                  Rank guides by predicted on-target efficiency, then scan 10⁶ genomic sites for
-                  off-targets. TargetX couples ensemble gradient-boosted models with SHAP feature
-                  attribution in an automated research workflow.
+                  Rank guides by predicted on-target efficiency using a multi-model tree ensemble,
+                  paired with transparent empirical sequence feature attribution and verifiable
+                  genomic specificity in an automated research workflow.
                 </p>
 
                 {/* 4. Action Buttons (h-12 height, gap-3) */}
@@ -95,25 +95,31 @@ export default function Home() {
                   3
                 </span>
                 <span className="font-sans text-sm text-zinc-600 mt-1.5 block">
-                  Model Ensemble (XGB, LGBM, RF)
+                  Weighted Ensemble (50% LGB · 35% GBR · 15% RF)
                 </span>
               </div>
 
               <div className="py-4 sm:py-0 px-6 lg:px-8">
                 <span className="font-mono text-3xl md:text-4xl font-semibold text-zinc-950 tracking-tight block">
-                  0.89
+                  0.76
                 </span>
                 <span className="font-sans text-sm text-zinc-600 mt-1.5 block">
-                  Average Pearson Correlation
+                  Unseen-Gene Pearson r (LOGO)
+                </span>
+                <span className="font-sans text-[11px] text-zinc-400 mt-0.5 block">
+                  0.84 Within-Gene · 0.49 Measured Knockout
                 </span>
               </div>
 
               <div className="py-4 sm:py-0 px-6 lg:px-8">
                 <span className="font-mono text-3xl md:text-4xl font-semibold text-zinc-950 tracking-tight block">
-                  10⁶
+                  12,784
                 </span>
                 <span className="font-sans text-sm text-zinc-600 mt-1.5 block">
-                  Genomic Off-target Sites Scanned
+                  Kim 2019 Guides (526 Test)
+                </span>
+                <span className="font-sans text-[11px] text-zinc-400 mt-0.5 block">
+                  DeepSpCas9 v2 Benchmark
                 </span>
               </div>
 
@@ -122,7 +128,7 @@ export default function Home() {
                   30
                 </span>
                 <span className="font-sans text-sm text-zinc-600 mt-1.5 block">
-                  SHAP Attributed Sequence Features
+                  Biophysical Sequence Determinants
                 </span>
               </div>
             </div>
@@ -202,7 +208,7 @@ export default function Home() {
                 </div>
               </div>
 
-              {/* Stage 06: Off-target Scan — LARGE TILE (md:col-span-2) */}
+              {/* Stage 06: Off-target Specificity — LARGE TILE (md:col-span-2) */}
               <div className="tx-card p-6 md:p-8 md:col-span-2 flex flex-col justify-between relative overflow-hidden bg-white">
                 <div>
                   <div className="flex items-center justify-between mb-4">
@@ -210,18 +216,17 @@ export default function Home() {
                     <ShieldCheck size={24} weight="regular" className="text-[#0F766E]" />
                   </div>
                   <h3 className="font-sans text-lg font-semibold text-zinc-950 mb-2">
-                    Off-Target Genome Scan
+                    Off-Target Specificity Profiling
                   </h3>
                   <p className="font-sans text-sm text-zinc-600 leading-relaxed max-w-lg mb-6">
-                    Genome-scale scanning with Cas-OFFinder across 10⁶ loci. Weights seed-region mismatches (positions 10–20) 
-                    more heavily than PAM-distal positions to assess unintended cleavage risks.
+                    Genome-wide off-target alignment requires indexed reference genome assemblies. Without indexed reference files for custom inputs, off-target specificity is strictly reported as UNASSESSED to maintain scientific integrity.
                   </p>
                 </div>
 
                 <div className="p-3.5 rounded-xl bg-zinc-50 border border-zinc-200/70 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-zinc-700">
-                  <span>Tolerance: <strong className="text-zinc-950">Up to 3 Mismatches</strong></span>
-                  <span>Seed Penalty: <strong className="text-zinc-950">Position-dependent</strong></span>
-                  <span>Status: <strong className="text-[#0F766E]">Zero Exonic Collisions</strong></span>
+                  <span>Alignment: <strong className="text-zinc-950">Reference Dependent</strong></span>
+                  <span>Fabrication: <strong className="text-zinc-950">Zero Synthetic Calls</strong></span>
+                  <span>Status: <strong className="text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200/70">UNASSESSED</strong></span>
                 </div>
               </div>
 
@@ -252,12 +257,12 @@ export default function Home() {
                     Efficiency Scoring
                   </h3>
                   <p className="font-sans text-sm text-zinc-600 leading-relaxed">
-                    Ensemble model execution combining XGBoost, LightGBM, and Random Forest predictions.
+                    Multi-model tree ensemble (50% LGBM, 35% GBR, 15% RF) predicting continuous Azimuth on-target efficacy surrogates (0–1).
                   </p>
                 </div>
               </div>
 
-              {/* Stage 07: SHAP Explainability — LARGE TILE (md:col-span-3) */}
+              {/* Stage 07: Feature Attribution — LARGE TILE (md:col-span-3) */}
               <div className="tx-card p-6 md:p-8 md:col-span-3 flex flex-col justify-between relative overflow-hidden bg-white">
                 <div>
                   <div className="flex items-center justify-between mb-4">
@@ -265,11 +270,11 @@ export default function Home() {
                     <Sparkle size={24} weight="regular" className="text-[#0F766E]" />
                   </div>
                   <h3 className="font-sans text-lg font-semibold text-zinc-950 mb-2">
-                    SHAP Explainability & Attribution
+                    Empirical Feature Attribution & Explainability
                   </h3>
                   <p className="font-sans text-sm text-zinc-600 leading-relaxed max-w-2xl mb-6">
-                    Every predicted score is accompanied by TreeExplainer Shapley value attributions across 30 sequence features,
-                    including GC content balance, position-1 guanine preference, dinucleotide GG counts, and homopolymer penalties.
+                    Every evaluated candidate is accompanied by empirical sequence feature attribution across biophysical sequence determinants,
+                    including GC content balance, position-20 guanine preference, dinucleotide GG counts, and homopolymer penalties using Rule Set 2 weights.
                   </p>
                 </div>
 
@@ -331,17 +336,17 @@ export default function Home() {
                 {
                   icon: Flask,
                   title: "Ensemble Cutting Efficiency",
-                  desc: "Three independently trained tree models (XGBoost, LightGBM, Random Forest) predict cleavage activity with high cross-validation stability.",
+                  desc: "Three independently trained tree models (50% LightGBM, 35% GBR, 15% Random Forest) predict continuous Azimuth surrogate on-target efficacy.",
                 },
                 {
                   icon: ShieldCheck,
-                  title: "Cas-OFFinder Integration",
-                  desc: "Exhaustive genomic scanning with position-weighted penalties for seed mismatches and non-canonical PAM alignments.",
+                  title: "Genomic Specificity Verification",
+                  desc: "Off-target evaluation requires indexed reference genome assemblies. Without indexed references, candidate specificity is verified as UNASSESSED without heuristic fabrication.",
                 },
                 {
                   icon: ChartLineUp,
-                  title: "Feature-Level SHAP Interpretability",
-                  desc: "Transparent attribution decomposing each candidate's efficiency into positive and negative sequence determinants.",
+                  title: "Empirical Feature Attribution",
+                  desc: "Transparent attribution decomposing candidate efficiency into positive and negative sequence determinants using empirical Rule Set 2 weights.",
                 },
                 {
                   icon: SortAscending,

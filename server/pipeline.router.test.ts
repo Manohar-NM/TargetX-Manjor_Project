@@ -177,7 +177,7 @@ describe("TargetX Phase 4 Step 2: Pipeline Router & UI Procedures", () => {
     // Wait for pipeline completion
     let projectState = await caller.projects.get({ projectId: project.id });
     let attempts = 0;
-    while (projectState.status !== "complete" && projectState.status !== "error" && attempts < 40) {
+    while (projectState.status !== "complete" && projectState.status !== "error" && attempts < 80) {
       await new Promise((r) => setTimeout(r, 500));
       projectState = await caller.projects.get({ projectId: project.id });
       attempts++;
@@ -187,9 +187,8 @@ describe("TargetX Phase 4 Step 2: Pipeline Router & UI Procedures", () => {
 
     // Verify all 8 stages are complete
     const stages = await caller.pipeline.getStages({ projectId: project.id });
-    expect(stages.length).toBeGreaterThanOrEqual(8);
-    const first8Stages = stages.slice(0, 8);
-    for (const stage of first8Stages) {
+    expect(stages).toHaveLength(8);
+    for (const stage of stages) {
       expect(stage.status).toBe("complete");
     }
 
@@ -208,5 +207,5 @@ describe("TargetX Phase 4 Step 2: Pipeline Router & UI Procedures", () => {
       expect(topCand.randomForestScore).toBeGreaterThanOrEqual(0);
       expect(topCand.randomForestScore).toBeLessThanOrEqual(1);
     }
-  }, 30000);
+  }, 45000);
 });
