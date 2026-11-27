@@ -115,7 +115,11 @@ export default function Pipeline() {
     }
   );
 
-  const { data: candidates = [] } = trpc.candidates.list.useQuery(
+  const {
+    data: candidates = [],
+    refetch: refetchCandidates,
+    isFetching: isFetchingCandidates,
+  } = trpc.candidates.list.useQuery(
     { projectId: currentProjectId!, sortBy: "finalRank", sortOrder: "asc" },
     {
       enabled: currentProjectId !== null && (pipelineStatus === "running" || pipelineStatus === "complete"),
@@ -187,14 +191,16 @@ export default function Pipeline() {
 
     if (isProjectComplete || allStagesComplete) {
       setPipelineStatus("complete");
-      const count = candidates.length;
-      toast.success(
-        count > 0
-          ? `8-Stage CRISPR Analysis Complete (${count} candidates generated)!`
-          : "8-Stage CRISPR Analysis Complete (0 SpCas9 PAM sites detected)."
-      );
+      void refetchCandidates().then((res) => {
+        const count = res.data?.length ?? candidates.length;
+        toast.success(
+          count > 0
+            ? `8-Stage CRISPR Analysis Complete (${count} candidates generated)!`
+            : "8-Stage CRISPR Analysis Complete (0 SpCas9 PAM sites detected)."
+        );
+      });
     }
-  }, [stagesData, projectData, pipelineStatus, candidates]);
+  }, [stagesData, projectData, pipelineStatus, refetchCandidates]);
 
   const runPipeline = async () => {
     let inputStr = "";
@@ -336,7 +342,7 @@ export default function Pipeline() {
   const topCandidate = candidates[0];
 
   return (
-    <div className="flex min-h-[100dvh] circuit-bg">
+    <div className="flex flex-col md:flex-row min-h-[100dvh] circuit-bg">
       <Sidebar />
 
       <main className="flex-1 min-w-0 flex flex-col min-h-[100dvh]">
@@ -354,22 +360,60 @@ export default function Pipeline() {
           }
         />
 
-        <div className="mx-auto w-full max-w-[1440px] px-6 md:px-10 xl:px-12 py-10 md:py-16">
+        <div className="tx-page-container py-8 md:py-12">
           {/* Stepper Progress Bar */}
           <div className="tx-card p-6 mb-8">
-            <div className="flex items-center justify-between mb-4">
-              <span className="font-sans text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                Workflow Progress
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <div className="flex items-center gap-2.5">
+                <span className="font-sans text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                  Workflow Progress
+                </span>
+                {pipelineStatus === "running" && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#f0fdfa] border border-[#0F766E]/25 px-2.5 py-0.5 text-[11px] font-medium text-[#0F766E]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#0F766E] status-pulse-teal" />
+                    Computation Running
+                  </span>
+                )}
+                {pipelineStatus === "complete" && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#f0fdfa] border border-[#0F766E]/25 px-2.5 py-0.5 text-[11px] font-medium text-[#0F766E]">
+                    <CheckCircle size={12} weight="fill" />
+                    Verified Complete
+                  </span>
+                )}
+              </div>
               <span className="font-mono text-xs text-zinc-600">
                 {pipelineStatus === "running"
                   ? `Executing stage ${currentStage + 1} of 8...`
                   : pipelineStatus === "complete"
-                  ? `All 8 stages completed successfully (${candidates.length} guides)`
+                  ? isFetchingCandidates
+                    ? "Loading ranked candidates..."
+                    : `All 8 stages completed (${candidates.length} guides)`
                   : pipelineStatus === "error"
                   ? "Execution halted due to error"
                   : "Awaiting execution trigger"}
               </span>
+            </div>
+
+            {/* Real stage-backed progress bar */}
+            <div className="mb-5 h-1 w-full overflow-hidden rounded-full bg-zinc-100">
+              <motion.div
+                className={`h-full rounded-full ${
+                  pipelineStatus === "error" ? "bg-rose-500" : "bg-[#0F766E]"
+                }`}
+                initial={{ width: 0 }}
+                animate={{
+                  width: `${
+                    pipelineStatus === "idle"
+                      ? 0
+                      : Math.round(
+                          (stages.filter((_, idx) => stageMap.get(idx)?.status === "complete").length /
+                            stages.length) *
+                            100
+                        )
+                  }%`,
+                }}
+                transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+              />
             </div>
 
             <div className="flex items-center gap-2">
@@ -435,6 +479,22 @@ export default function Pipeline() {
             </div>
           </div>
 
+          {pipelineStatus === "running" && (
+            <div className="tx-card p-5 mb-8 border-[#0F766E]/20 bg-white/90">
+              <div className="flex items-center gap-3 mb-3">
+                <CircleNotch size={18} className="text-[#0F766E] animate-spin shrink-0" />
+                <span className="text-xs font-medium text-zinc-700">
+                  Running real-time sequence processing and tree-ensemble inference...
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="h-12 rounded-xl bg-zinc-100 animate-pulse" />
+                <div className="h-12 rounded-xl bg-zinc-100 animate-pulse" />
+                <div className="h-12 rounded-xl bg-zinc-100 animate-pulse" />
+              </div>
+            </div>
+          )}
+
           {/* Error Banner */}
           {pipelineStatus === "error" && (
             <div className="tx-card p-5 mb-8 border-rose-200 bg-rose-50/50 flex items-start justify-between gap-4">
@@ -459,7 +519,7 @@ export default function Pipeline() {
           )}
 
           {/* Zero Candidate Alert */}
-          {pipelineStatus === "complete" && candidates.length === 0 && (
+          {pipelineStatus === "complete" && !isFetchingCandidates && candidates.length === 0 && (
             <div className="tx-card p-5 mb-8 border-amber-200 bg-amber-50/60 flex items-start gap-3">
               <WarningCircle size={20} weight="fill" className="text-amber-600 shrink-0 mt-0.5" />
               <div>

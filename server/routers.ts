@@ -1,5 +1,7 @@
-import { COOKIE_NAME } from "@shared/const";
+import { COOKIE_NAME, ONE_YEAR_MS } from "@shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
+import { authenticateLocalUser, registerLocalUser } from "./_core/localAuth";
+import { sdk } from "./_core/sdk";
 import { systemRouter } from "./_core/systemRouter";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { TRPCError } from "@trpc/server";
@@ -33,6 +35,88 @@ export const appRouter = router({
 
   auth: router({
     me: publicProcedure.query((opts) => opts.ctx.user),
+    login: publicProcedure
+      .input(
+        z.object({
+          username: z.string().trim().min(1).max(128),
+          password: z.string().min(1).max(256),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const localUser = authenticateLocalUser({
+          username: input.username,
+          password: input.password,
+        });
+        if (!localUser) {
+          throw new TRPCError({
+            code: "UNAUTHORIZED",
+            message: "Invalid username or password",
+          });
+        }
+        await db.upsertUser({
+          openId: localUser.openId,
+          name: localUser.name,
+          email: localUser.email,
+          loginMethod: "local",
+          lastSignedIn: new Date(),
+        });
+        const sessionToken = await sdk.createSessionToken(localUser.openId, {
+          name: localUser.name,
+          expiresInMs: ONE_YEAR_MS,
+        });
+        const cookieOptions = getSessionCookieOptions(ctx.req);
+        ctx.res.cookie(COOKIE_NAME, sessionToken, {
+          ...cookieOptions,
+          maxAge: ONE_YEAR_MS,
+        });
+        return {
+          success: true,
+          user: {
+            openId: localUser.openId,
+            name: localUser.name,
+            email: localUser.email,
+          },
+        } as const;
+      }),
+    register: publicProcedure
+      .input(
+        z.object({
+          username: z.string().trim().min(1).max(128),
+          email: z.string().trim().email().max(320),
+          password: z.string().min(1).max(256),
+        })
+      )
+      .mutation(async ({ input }) => {
+        try {
+          const localUser = registerLocalUser({
+            username: input.username,
+            email: input.email,
+            password: input.password,
+          });
+          await db.upsertUser({
+            openId: localUser.openId,
+            name: localUser.name,
+            email: localUser.email,
+            loginMethod: "local",
+            lastSignedIn: new Date(),
+          });
+          return {
+            success: true,
+            user: {
+              openId: localUser.openId,
+              name: localUser.name,
+              email: localUser.email,
+            },
+          } as const;
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : "Unable to register account";
+          throw new TRPCError({
+            code: "CONFLICT",
+            message,
+          });
+        }
+      }),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });

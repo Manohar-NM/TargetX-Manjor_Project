@@ -7,7 +7,7 @@
  * - Loading skeletons, empty states (explaining how to run pipeline), and inline error states
  * - Connected to live project data via tRPC with complete scientific integrity
  */
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { motion } from "framer-motion";
 import { Link, useLocation } from "wouter";
 import {
@@ -28,6 +28,7 @@ import {
 } from "recharts";
 import Sidebar from "@/components/Sidebar";
 import TopBar from "@/components/TopBar";
+import AnimatedNumber from "@/components/AnimatedNumber";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   DownloadSimple,
@@ -43,19 +44,33 @@ import {
 } from "@phosphor-icons/react";
 import { generateTargetXPdfReport, calculateGrnaHeuristicScore } from "@/lib/generatePdfReport";
 import { toast } from "sonner";
+import { useAuth } from "@/_core/hooks/useAuth";
 import { useProject } from "@/contexts/ProjectContext";
 import { trpc } from "@/lib/trpc";
 
 export default function Dashboard() {
+  const { user } = useAuth();
   const { activeProjectId, setActiveProjectId } = useProject();
   const [, setLocation] = useLocation();
 
-  // Queries for live project data from Aiven MySQL
+  // Queries for live project data
   const projectsListQuery = trpc.projects.list.useQuery();
+  const projectList = projectsListQuery.data?.projects || [];
+  const hasProjects = projectList.length > 0;
+  const activeProjectExists = projectList.some((p) => p.id === activeProjectId);
+
+  useEffect(() => {
+    if (projectsListQuery.isSuccess && hasProjects && !activeProjectExists) {
+      setActiveProjectId(projectList[0].id);
+    }
+  }, [projectsListQuery.isSuccess, hasProjects, activeProjectExists, projectList, setActiveProjectId]);
+
+  const shouldLoadProject =
+    activeProjectId > 0 && projectsListQuery.isSuccess && activeProjectExists;
 
   const projectQuery = trpc.projects.get.useQuery(
     { projectId: activeProjectId },
-    { enabled: activeProjectId > 0, retry: 1 }
+    { enabled: shouldLoadProject, retry: 1 }
   );
 
   const candidatesQuery = trpc.candidates.list.useQuery(
@@ -80,7 +95,6 @@ export default function Dashboard() {
 
   const candidates = candidatesQuery.data || [];
   const project = projectQuery.data;
-  const projectList = projectsListQuery.data?.projects || [];
 
   const isLoading = projectQuery.isLoading || candidatesQuery.isLoading;
   const isRefreshing =
@@ -289,12 +303,12 @@ export default function Dashboard() {
   };
 
   return (
-    <div className="flex min-h-[100dvh] circuit-bg">
+    <div className="flex flex-col md:flex-row min-h-[100dvh] circuit-bg">
       <Sidebar />
 
       <main className="flex-1 min-w-0 flex flex-col min-h-[100dvh]">
         <TopBar
-          title="Command Dashboard"
+          title={user?.name ? `Welcome, ${user.name}` : "Command Dashboard"}
           subtitle={
             project
               ? `CRISPR Analytics for ${project.name} (${project.organism})`
@@ -307,7 +321,7 @@ export default function Dashboard() {
           }
         />
 
-        <div className="mx-auto w-full max-w-[1440px] px-6 md:px-10 xl:px-12 py-10 md:py-16">
+        <div className="tx-page-container py-8 md:py-12">
           {/* Action Header & Project Selector */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
             <div>
@@ -380,14 +394,30 @@ export default function Dashboard() {
           </div>
 
           {/* Grouped Metrics (divide-y / border-t instead of boxing every number) */}
-          <div className="tx-card p-6 md:p-8 mb-8">
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            className="tx-card p-6 md:p-8 mb-8"
+          >
+            {isLoading ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                {[0, 1, 2, 3].map((idx) => (
+                  <div key={idx} className="space-y-2.5 py-2">
+                    <div className="h-3 w-28 rounded bg-zinc-100 animate-pulse" />
+                    <div className="h-8 w-20 rounded bg-zinc-100 animate-pulse" />
+                    <div className="h-3 w-32 rounded bg-zinc-100 animate-pulse" />
+                  </div>
+                ))}
+              </div>
+            ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-zinc-200/80">
               <div className="py-2 sm:px-6 first:pl-0">
                 <span className="font-sans text-xs font-medium text-zinc-500 block mb-1">
                   Validated Guides
                 </span>
                 <span className="font-mono text-3xl font-semibold text-zinc-950 tracking-tight block">
-                  {candidates.length}
+                  <AnimatedNumber value={candidates.length} decimals={0} />
                 </span>
                 <span className="font-sans text-xs text-[#0F766E] font-medium mt-1 block">
                   {highConfidenceCount > 0
@@ -403,7 +433,11 @@ export default function Dashboard() {
                   Top Cleavage Efficiency (RF)
                 </span>
                 <span className="font-mono text-3xl font-semibold text-zinc-950 tracking-tight block">
-                  {topEfficiencyScore !== null ? topEfficiencyScore.toFixed(3) : "N/A"}
+                  {topEfficiencyScore !== null ? (
+                    <AnimatedNumber value={topEfficiencyScore} decimals={3} />
+                  ) : (
+                    "N/A"
+                  )}
                 </span>
                 <span className="font-sans text-xs text-zinc-500 mt-1 block">
                   {scoredCandidates.length > 0
@@ -429,17 +463,45 @@ export default function Dashboard() {
                   Mean Sequence Quality
                 </span>
                 <span className="font-mono text-3xl font-semibold text-zinc-950 tracking-tight block">
-                  {avgQualityScore !== "N/A" ? `${avgQualityScore}` : "N/A"}
+                  {avgQualityScore !== "N/A" ? (
+                    <AnimatedNumber value={parseFloat(avgQualityScore)} decimals={1} />
+                  ) : (
+                    "N/A"
+                  )}
                 </span>
                 <span className="font-sans text-xs text-zinc-500 mt-1 block">
                   Deterministic Heuristic (/100)
                 </span>
               </div>
             </div>
-          </div>
+            )}
+          </motion.div>
+
+          {/* Empty State when user has no projects yet */}
+          {projectsListQuery.isSuccess && !hasProjects && (
+            <div className="tx-card p-6 mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-zinc-200/80 bg-white">
+              <div className="flex items-center gap-3">
+                <FolderOpen size={20} weight="regular" className="text-[#0F766E] shrink-0" />
+                <div>
+                  <span className="font-sans text-sm font-semibold text-zinc-950 block">
+                    No analysis projects yet
+                  </span>
+                  <span className="font-sans text-xs text-zinc-500">
+                    Launch the 8-stage CRISPR pipeline to design and rank your first guide RNA candidates.
+                  </span>
+                </div>
+              </div>
+              <Link href="/pipeline">
+                <button className="tx-btn-primary px-4 py-2 text-xs font-medium flex items-center gap-1.5 shrink-0">
+                  Launch Pipeline
+                  <ArrowRight size={14} />
+                </button>
+              </Link>
+            </div>
+          )}
 
           {/* Inline Error State Banner (if project query failed) */}
-          {projectQuery.isError && (
+          {projectQuery.isError && hasProjects && (
             <div className="tx-card p-5 mb-8 border-rose-200 bg-rose-50/50 flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <WarningCircle size={20} weight="regular" className="text-rose-600" />

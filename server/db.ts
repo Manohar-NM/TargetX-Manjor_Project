@@ -11,6 +11,7 @@ import {
   reports,
 } from "../drizzle/schema";
 import { ENV } from "./_core/env";
+import { localStore } from "./_core/localStore";
 
 import mysql from "mysql2/promise";
 import fs from "fs";
@@ -201,7 +202,7 @@ export async function createProject(input: {
   targetSequence?: string;
 }) {
   const db = await getDb();
-  if (!db) throw new Error("Database not available");
+  if (!db) return localStore.createProject(input);
 
   const [newProject] = await db
     .insert(projects)
@@ -225,7 +226,7 @@ export async function createProject(input: {
 
 export async function getProjectById(projectId: number, userId?: number) {
   const db = await getDb();
-  if (!db) return undefined;
+  if (!db) return localStore.getProjectById(projectId, userId);
 
   const conditions = [eq(projects.id, projectId)];
   if (userId) conditions.push(eq(projects.userId, userId));
@@ -236,7 +237,7 @@ export async function getProjectById(projectId: number, userId?: number) {
 
 export async function getUserProjects(userId: number, limit = 20, offset = 0) {
   const db = await getDb();
-  if (!db) return { projects: [], total: 0 };
+  if (!db) return localStore.getUserProjects(userId, limit, offset);
 
   const [result, countResult] = await Promise.all([
     db
@@ -255,7 +256,7 @@ export async function getUserProjects(userId: number, limit = 20, offset = 0) {
 export async function updateProjectStatus(projectId: number, status: "draft" | "running" | "complete" | "error") {
   const db = await getDb();
   if (!db) {
-    console.warn(`[Database] Cannot update project #${projectId} status to ${status}: database unavailable`);
+    localStore.updateProjectStatus(projectId, status);
     return;
   }
   await db.update(projects).set({ status, updatedAt: new Date() }).where(eq(projects.id, projectId));
@@ -264,8 +265,8 @@ export async function updateProjectStatus(projectId: number, status: "draft" | "
 export async function deleteProject(projectId: number, userId: number) {
   const db = await getDb();
   if (!db) {
-    console.warn(`[Database] Cannot delete project #${projectId}: database unavailable`);
-    throw new Error("Database not available");
+    localStore.deleteProject(projectId, userId);
+    return;
   }
   await db.delete(projects).where(and(eq(projects.id, projectId), eq(projects.userId, userId)));
 }
@@ -283,7 +284,7 @@ export async function createPipelineStage(input: {
   outputData?: Record<string, unknown>;
 }) {
   const db = await getDb();
-  if (!db) throw new Error("Database not available");
+  if (!db) return localStore.createPipelineStage(input);
 
   const [newStage] = await db
     .insert(pipelineStages)
@@ -310,7 +311,10 @@ export async function updatePipelineStage(stageId: number, update: {
   error?: string;
 }) {
   const db = await getDb();
-  if (!db) return;
+  if (!db) {
+    localStore.updatePipelineStage(stageId, update);
+    return;
+  }
 
   const setValues: Record<string, unknown> = {};
   if (update.status !== undefined) setValues.status = update.status;
@@ -324,7 +328,7 @@ export async function updatePipelineStage(stageId: number, update: {
 
 export async function getPipelineStages(projectId: number) {
   const db = await getDb();
-  if (!db) return [];
+  if (!db) return localStore.getPipelineStages(projectId);
   return db
     .select()
     .from(pipelineStages)
@@ -334,7 +338,7 @@ export async function getPipelineStages(projectId: number) {
 
 export async function getPipelineStageById(stageId: number) {
   const db = await getDb();
-  if (!db) return undefined;
+  if (!db) return localStore.getPipelineStageById(stageId);
   const result = await db
     .select()
     .from(pipelineStages)
@@ -372,7 +376,7 @@ export async function createGrnaCandidate(input: {
   seedMismatchCount?: number;
 }) {
   const db = await getDb();
-  if (!db) throw new Error("Database not available");
+  if (!db) return localStore.createGrnaCandidate(input);
 
   const [newCandidate] = await db
     .insert(grnaCandidates)
@@ -411,7 +415,7 @@ export async function getProjectCandidates(projectId: number, options?: {
   confidenceFilter?: "high" | "medium" | "low";
 }) {
   const db = await getDb();
-  if (!db) return [];
+  if (!db) return localStore.getProjectCandidates(projectId, options);
 
   const conditions = [eq(grnaCandidates.projectId, projectId)];
   if (options?.confidenceFilter) {
@@ -440,7 +444,7 @@ export async function getProjectCandidates(projectId: number, options?: {
 
 export async function getCandidateById(candidateId: number, projectId: number) {
   const db = await getDb();
-  if (!db) return undefined;
+  if (!db) return localStore.getCandidateById(candidateId, projectId);
   const result = await db
     .select()
     .from(grnaCandidates)
@@ -451,7 +455,7 @@ export async function getCandidateById(candidateId: number, projectId: number) {
 
 export async function getProjectStats(projectId: number) {
   const db = await getDb();
-  if (!db) return null;
+  if (!db) return localStore.getProjectStats(projectId);
 
   const stats = await db
     .select({
@@ -486,7 +490,7 @@ export async function createOffTargetSite(input: {
   isInCodingRegion?: boolean;
 }) {
   const db = await getDb();
-  if (!db) throw new Error("Database not available");
+  if (!db) return localStore.createOffTargetSite(input);
 
   const [newSite] = await db
     .insert(offTargetSites)
@@ -511,7 +515,7 @@ export async function createOffTargetSite(input: {
 
 export async function getCandidateOffTargets(candidateId: number, projectId: number) {
   const db = await getDb();
-  if (!db) return [];
+  if (!db) return localStore.getCandidateOffTargets(candidateId, projectId);
   return db
     .select()
     .from(offTargetSites)
@@ -521,7 +525,7 @@ export async function getCandidateOffTargets(candidateId: number, projectId: num
 
 export async function getOffTargetStats(projectId: number) {
   const db = await getDb();
-  if (!db) return null;
+  if (!db) return localStore.getOffTargetStats(projectId);
 
   const stats = await db
     .select({
@@ -558,7 +562,7 @@ export async function createShapResult(input: {
   direction?: "positive" | "negative";
 }) {
   const db = await getDb();
-  if (!db) throw new Error("Database not available");
+  if (!db) return localStore.createShapResult(input);
 
   const [newResult] = await db
     .insert(shapResults)
@@ -578,7 +582,7 @@ export async function createShapResult(input: {
 
 export async function getCandidateShapResults(candidateId: number, projectId: number) {
   const db = await getDb();
-  if (!db) return [];
+  if (!db) return localStore.getCandidateShapResults(candidateId, projectId);
   return db
     .select()
     .from(shapResults)
@@ -588,7 +592,7 @@ export async function getCandidateShapResults(candidateId: number, projectId: nu
 
 export async function getProjectShapSummary(projectId: number) {
   const db = await getDb();
-  if (!db) return [];
+  if (!db) return localStore.getProjectShapSummary(projectId);
   return db
     .select({
       featureName: shapResults.featureName,
@@ -615,7 +619,7 @@ export async function createReport(input: {
   recommendations?: string;
 }) {
   const db = await getDb();
-  if (!db) throw new Error("Database not available");
+  if (!db) return localStore.createReport(input);
 
   const [newReport] = await db
     .insert(reports)
@@ -635,7 +639,7 @@ export async function createReport(input: {
 
 export async function getProjectReport(projectId: number) {
   const db = await getDb();
-  if (!db) return undefined;
+  if (!db) return localStore.getProjectReport(projectId);
   const result = await db
     .select()
     .from(reports)
