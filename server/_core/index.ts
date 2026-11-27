@@ -9,23 +9,23 @@ import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
 
-function isPortAvailable(port: number): Promise<boolean> {
+function isPortAvailable(port: number, host: string = "0.0.0.0"): Promise<boolean> {
   return new Promise(resolve => {
     const server = net.createServer();
-    server.listen(port, () => {
+    server.listen(port, host, () => {
       server.close(() => resolve(true));
     });
     server.on("error", () => resolve(false));
   });
 }
 
-async function findAvailablePort(startPort: number = 3000): Promise<number> {
+async function findAvailablePort(startPort: number = 3000, host: string = "0.0.0.0"): Promise<number> {
   for (let port = startPort; port < startPort + 20; port++) {
-    if (await isPortAvailable(port)) {
+    if (await isPortAvailable(port, host)) {
       return port;
     }
   }
-  throw new Error(`No available port found starting from ${startPort}`);
+  throw new Error(`No available port found starting from ${startPort} on host ${host}`);
 }
 
 async function startServer() {
@@ -36,6 +36,16 @@ async function startServer() {
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
   registerStorageProxy(app);
   registerOAuthRoutes(app);
+
+  // Direct health check endpoints for cloud load balancers and container orchestrators
+  app.get(["/health", "/api/health"], (_req, res) => {
+    res.status(200).json({
+      status: "ok",
+      uptime: process.uptime(),
+      timestamp: Date.now(),
+    });
+  });
+
   // tRPC API
   app.use(
     "/api/trpc",
@@ -51,15 +61,27 @@ async function startServer() {
     serveStatic(app);
   }
 
-  const preferredPort = parseInt(process.env.PORT || "3000");
-  const port = await findAvailablePort(preferredPort);
+  // Public HTTP server binding:
+  // Render and cloud container platforms require binding to host 0.0.0.0 and process.env.PORT.
+  const host = process.env.HOST || "0.0.0.0";
+  let port: number;
 
-  if (port !== preferredPort) {
-    console.log(`Port ${preferredPort} is busy, using port ${port} instead`);
+  if (process.env.PORT) {
+    port = parseInt(process.env.PORT, 10);
+    if (isNaN(port) || port <= 0) {
+      throw new Error(`Invalid PORT environment variable: "${process.env.PORT}"`);
+    }
+  } else {
+    port = await findAvailablePort(3000, host);
   }
 
-  server.listen(port, () => {
-    console.log(`Server running on http://localhost:${port}/`);
+  server.on("error", (err: NodeJS.ErrnoException) => {
+    console.error(`[Server Error] Failed to bind to ${host}:${port}:`, err.message);
+    process.exit(1);
+  });
+
+  server.listen(port, host, () => {
+    console.log(`Server running on http://${host}:${port}/ (environment: ${process.env.NODE_ENV || "development"})`);
   });
 }
 
