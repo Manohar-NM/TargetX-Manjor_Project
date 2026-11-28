@@ -198,10 +198,11 @@ export const localStore = {
   updatePipelineStage(
     stageId: number,
     update: {
-      status?: "pending" | "running" | "complete" | "error";
+      status?: "pending" | "running" | "complete" | "partial" | "error";
       outputSummary?: string;
       outputData?: Record<string, unknown>;
-      completedAt?: Date;
+      startedAt?: Date | null;
+      completedAt?: Date | null;
       error?: string;
     }
   ) {
@@ -210,6 +211,7 @@ export const localStore = {
     if (update.status !== undefined) stage.status = update.status;
     if (update.outputSummary !== undefined) stage.outputSummary = update.outputSummary;
     if (update.outputData !== undefined) stage.outputData = update.outputData;
+    if (update.startedAt !== undefined) stage.startedAt = update.startedAt;
     if (update.completedAt !== undefined) stage.completedAt = update.completedAt;
     if (update.error !== undefined) stage.error = update.error;
     persist();
@@ -230,7 +232,7 @@ export const localStore = {
     guideName: string;
     guideSequence: string;
     pamSequence?: string;
-    chromosome?: string;
+    chromosome?: string | null;
     startPosition?: number;
     endPosition?: number;
     strand?: string;
@@ -289,6 +291,9 @@ export const localStore = {
       tm: f.tm ?? 0,
       homopolymerRunMax: f.homopolymerRunMax ?? 0,
       pamDistance: f.pamDistance ?? 0,
+      hasPolyT: f.hasPolyT ?? 0,
+      position20G: f.position20G ?? 0,
+      heuristicScore: f.heuristicScore ?? null,
       xgboostScore: input.scores?.xgboostScore ?? null,
       lightgbmScore: input.scores?.lightgbmScore ?? null,
       randomForestScore: input.scores?.randomForestScore ?? null,
@@ -429,6 +434,8 @@ export const localStore = {
     featureValue?: number;
     contribution?: number;
     direction?: "positive" | "negative";
+    attributionType?: "tree_shap" | "heuristic";
+    modelName?: string | null;
   }) {
     const id = store.nextIds.shapResults++;
     const item: ShapResult = {
@@ -440,6 +447,8 @@ export const localStore = {
       featureValue: input.featureValue ?? 0,
       contribution: input.contribution ?? 0,
       direction: input.direction || "positive",
+      attributionType: input.attributionType || "heuristic",
+      modelName: input.modelName ?? null,
     };
     store.shapResults.push(item);
     persist();

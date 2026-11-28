@@ -19,8 +19,19 @@ import { initializeProjectPipelineStages, runBackendPipeline } from "./pipeline/
  * Throws TRPCError NOT_FOUND if the project does not exist or belongs to another user,
  * preventing project enumeration or unauthorized data access (IDOR remediation).
  */
-async function assertProjectOwnership(projectId: number, userId: number) {
-  const project = await db.getProjectById(projectId, userId);
+function shouldIncludeLegacyWorkspaceProjects(user: { id: number; openId?: string | null }) {
+  return Boolean(user.openId && user.openId.startsWith("local:"));
+}
+
+async function assertProjectOwnership(
+  projectId: number,
+  user: number | { id: number; openId?: string | null }
+) {
+  const userId = typeof user === "number" ? user : user.id;
+  const includeLegacy = typeof user === "number" ? false : shouldIncludeLegacyWorkspaceProjects(user);
+  const project = await db.getProjectById(projectId, userId, {
+    includeLegacyWorkspaceUserId: includeLegacy,
+  });
   if (!project) {
     throw new TRPCError({
       code: "NOT_FOUND",
@@ -127,16 +138,30 @@ export const appRouter = router({
   /* ── PROJECT ROUTES ── */
   projects: router({
     /** List all projects for the authenticated user */
-    list: protectedProcedure.query(async ({ ctx }) => {
-      const result = await db.getUserProjects(ctx.user.id);
-      return result;
-    }),
+    list: protectedProcedure
+      .input(
+        z
+          .object({
+            limit: z.number().min(1).max(500).optional(),
+            offset: z.number().min(0).optional(),
+          })
+          .optional()
+      )
+      .query(async ({ ctx, input }) => {
+        const result = await db.getUserProjects(
+          ctx.user.id,
+          input?.limit ?? 100,
+          input?.offset ?? 0,
+          { includeLegacyWorkspaceUserId: shouldIncludeLegacyWorkspaceProjects(ctx.user) }
+        );
+        return result;
+      }),
 
     /** Get a single project by ID (must belong to user) */
     get: protectedProcedure
       .input(z.object({ projectId: z.number() }))
       .query(async ({ ctx, input }) => {
-        return assertProjectOwnership(input.projectId, ctx.user.id);
+        return assertProjectOwnership(input.projectId, ctx.user);
       }),
 
     /** Create a new CRISPR analysis project */
@@ -196,7 +221,7 @@ export const appRouter = router({
     stats: protectedProcedure
       .input(z.object({ projectId: z.number() }))
       .query(async ({ ctx, input }) => {
-        await assertProjectOwnership(input.projectId, ctx.user.id);
+        await assertProjectOwnership(input.projectId, ctx.user);
         const stats = await db.getProjectStats(input.projectId);
         return stats;
       }),
@@ -208,7 +233,7 @@ export const appRouter = router({
     getStages: protectedProcedure
       .input(z.object({ projectId: z.number() }))
       .query(async ({ ctx, input }) => {
-        await assertProjectOwnership(input.projectId, ctx.user.id);
+        await assertProjectOwnership(input.projectId, ctx.user);
         return db.getPipelineStages(input.projectId);
       }),
 
@@ -355,7 +380,7 @@ export const appRouter = router({
         })
       )
       .query(async ({ ctx, input }) => {
-        await assertProjectOwnership(input.projectId, ctx.user.id);
+        await assertProjectOwnership(input.projectId, ctx.user);
         return db.getProjectCandidates(input.projectId, {
           sortBy: input.sortBy,
           sortOrder: input.sortOrder,
@@ -374,7 +399,7 @@ export const appRouter = router({
         })
       )
       .query(async ({ ctx, input }) => {
-        await assertProjectOwnership(input.projectId, ctx.user.id);
+        await assertProjectOwnership(input.projectId, ctx.user);
         const candidate = await db.getCandidateById(input.candidateId, input.projectId);
         if (!candidate) {
           throw new TRPCError({ code: "NOT_FOUND", message: "Candidate not found" });
@@ -421,7 +446,7 @@ export const appRouter = router({
     stats: protectedProcedure
       .input(z.object({ projectId: z.number() }))
       .query(async ({ ctx, input }) => {
-        await assertProjectOwnership(input.projectId, ctx.user.id);
+        await assertProjectOwnership(input.projectId, ctx.user);
         return db.getProjectStats(input.projectId);
       }),
   }),
@@ -437,7 +462,7 @@ export const appRouter = router({
         })
       )
       .query(async ({ ctx, input }) => {
-        await assertProjectOwnership(input.projectId, ctx.user.id);
+        await assertProjectOwnership(input.projectId, ctx.user);
         return db.getCandidateOffTargets(input.candidateId, input.projectId);
       }),
 
@@ -445,7 +470,7 @@ export const appRouter = router({
     stats: protectedProcedure
       .input(z.object({ projectId: z.number() }))
       .query(async ({ ctx, input }) => {
-        await assertProjectOwnership(input.projectId, ctx.user.id);
+        await assertProjectOwnership(input.projectId, ctx.user);
         return db.getOffTargetStats(input.projectId);
       }),
 
@@ -484,7 +509,7 @@ export const appRouter = router({
         })
       )
       .query(async ({ ctx, input }) => {
-        await assertProjectOwnership(input.projectId, ctx.user.id);
+        await assertProjectOwnership(input.projectId, ctx.user);
         return db.getCandidateShapResults(input.candidateId, input.projectId);
       }),
 
@@ -492,7 +517,7 @@ export const appRouter = router({
     summary: protectedProcedure
       .input(z.object({ projectId: z.number() }))
       .query(async ({ ctx, input }) => {
-        await assertProjectOwnership(input.projectId, ctx.user.id);
+        await assertProjectOwnership(input.projectId, ctx.user);
         return db.getProjectShapSummary(input.projectId);
       }),
 
@@ -523,7 +548,7 @@ export const appRouter = router({
     get: protectedProcedure
       .input(z.object({ projectId: z.number() }))
       .query(async ({ ctx, input }) => {
-        await assertProjectOwnership(input.projectId, ctx.user.id);
+        await assertProjectOwnership(input.projectId, ctx.user);
         return db.getProjectReport(input.projectId);
       }),
 

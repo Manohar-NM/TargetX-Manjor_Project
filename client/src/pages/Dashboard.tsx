@@ -11,11 +11,6 @@ import { useEffect, useMemo } from "react";
 import { motion } from "framer-motion";
 import { Link, useLocation } from "wouter";
 import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
   Tooltip,
   ResponsiveContainer,
   RadarChart,
@@ -23,12 +18,11 @@ import {
   PolarAngleAxis,
   PolarRadiusAxis,
   Radar,
-  ScatterChart,
-  Scatter,
 } from "recharts";
 import Sidebar from "@/components/Sidebar";
 import TopBar from "@/components/TopBar";
 import AnimatedNumber from "@/components/AnimatedNumber";
+import CandidateAnalyticsCharts from "@/components/CandidateAnalyticsCharts";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   DownloadSimple,
@@ -44,59 +38,86 @@ import {
 } from "@phosphor-icons/react";
 import { generateTargetXPdfReport, calculateGrnaHeuristicScore } from "@/lib/generatePdfReport";
 import {
-  buildEfficiencyChartData,
   buildOffTargetNoticeContext,
   buildShapAttributionDisplay,
   DASHBOARD_RANKING_DESCRIPTION,
 } from "@/lib/phase1DisplayHelpers";
+import { resolveRequestedProjectId } from "@/lib/executionStudioHelpers";
 import { toast } from "sonner";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useProject } from "@/contexts/ProjectContext";
 import { trpc } from "@/lib/trpc";
 
-export default function Dashboard() {
+export default function Dashboard({ params }: { params?: { projectId?: string } }) {
   const { user } = useAuth();
   const { activeProjectId, setActiveProjectId } = useProject();
   const [, setLocation] = useLocation();
 
-  // Queries for live project data
-  const projectsListQuery = trpc.projects.list.useQuery();
-  const projectList = projectsListQuery.data?.projects || [];
-  const hasProjects = projectList.length > 0;
-  const activeProjectExists = projectList.some((p) => p.id === activeProjectId);
+  const resolvedProjectId = useMemo(() => {
+    const search = typeof window !== "undefined" ? window.location.search : "";
+    return resolveRequestedProjectId(search, params?.projectId, activeProjectId) ?? activeProjectId;
+  }, [params?.projectId, activeProjectId]);
+
+  const hasExplicitUrlProject = useMemo(() => {
+    const search = typeof window !== "undefined" ? window.location.search : "";
+    const qs = new URLSearchParams(search).get("projectId");
+    return Boolean(params?.projectId || (qs && /^\d+$/.test(qs)));
+  }, [params?.projectId]);
 
   useEffect(() => {
-    if (projectsListQuery.isSuccess && hasProjects && !activeProjectExists) {
-      setActiveProjectId(projectList[0].id);
+    if (resolvedProjectId > 0 && resolvedProjectId !== activeProjectId) {
+      setActiveProjectId(resolvedProjectId);
     }
-  }, [projectsListQuery.isSuccess, hasProjects, activeProjectExists, projectList, setActiveProjectId]);
+  }, [resolvedProjectId, activeProjectId, setActiveProjectId]);
 
-  const shouldLoadProject =
-    activeProjectId > 0 && projectsListQuery.isSuccess && activeProjectExists;
+  // Queries for live project data
+  const projectsListQuery = trpc.projects.list.useQuery({ limit: 100 });
+  const projectList = projectsListQuery.data?.projects || [];
+  const hasProjects = projectList.length > 0;
 
   const projectQuery = trpc.projects.get.useQuery(
-    { projectId: activeProjectId },
-    { enabled: shouldLoadProject, retry: 1 }
+    { projectId: resolvedProjectId },
+    { enabled: resolvedProjectId > 0, retry: 1 }
   );
 
+  useEffect(() => {
+    if (
+      !hasExplicitUrlProject &&
+      projectQuery.isError &&
+      projectsListQuery.isSuccess &&
+      hasProjects &&
+      resolvedProjectId !== projectList[0].id
+    ) {
+      setActiveProjectId(projectList[0].id);
+    }
+  }, [
+    hasExplicitUrlProject,
+    projectQuery.isError,
+    projectsListQuery.isSuccess,
+    hasProjects,
+    projectList,
+    resolvedProjectId,
+    setActiveProjectId,
+  ]);
+
   const candidatesQuery = trpc.candidates.list.useQuery(
-    { projectId: activeProjectId, sortBy: "finalRank", sortOrder: "asc", limit: 500 },
-    { enabled: activeProjectId > 0 && !projectQuery.isError && !!projectQuery.data, retry: 1 }
+    { projectId: resolvedProjectId, sortBy: "finalRank", sortOrder: "asc", limit: 1000 },
+    { enabled: resolvedProjectId > 0 && !projectQuery.isError && !!projectQuery.data, retry: 1 }
   );
 
   const statsQuery = trpc.projects.stats.useQuery(
-    { projectId: activeProjectId },
-    { enabled: activeProjectId > 0 && !projectQuery.isError && !!projectQuery.data, retry: 1 }
+    { projectId: resolvedProjectId },
+    { enabled: resolvedProjectId > 0 && !projectQuery.isError && !!projectQuery.data, retry: 1 }
   );
 
   const shapQuery = trpc.shap.summary.useQuery(
-    { projectId: activeProjectId },
-    { enabled: activeProjectId > 0 && !projectQuery.isError && !!projectQuery.data, retry: 1 }
+    { projectId: resolvedProjectId },
+    { enabled: resolvedProjectId > 0 && !projectQuery.isError && !!projectQuery.data, retry: 1 }
   );
 
   const reportQuery = trpc.reports.get.useQuery(
-    { projectId: activeProjectId },
-    { enabled: activeProjectId > 0 && !projectQuery.isError && !!projectQuery.data, retry: 1 }
+    { projectId: resolvedProjectId },
+    { enabled: resolvedProjectId > 0 && !projectQuery.isError && !!projectQuery.data, retry: 1 }
   );
 
   const candidates = candidatesQuery.data || [];
@@ -172,27 +193,6 @@ export default function Dashboard() {
       { subject: "Specificity (Baseline)", A: spec, fullMark: 1 },
     ];
   }, [topCandidate]);
-
-  // Model Comparison BarChart Data (Top 8 candidates)
-  const efficiencyChartData = useMemo(() => {
-    return buildEfficiencyChartData(candidates, calculateGrnaHeuristicScore);
-  }, [candidates]);
-
-  // Scatter Data Derived from Real GC% and Efficiency Scores
-  const scatterData = useMemo(() => {
-    return candidates
-      .filter((c) => c.ensembleScore !== null || c.randomForestScore !== null)
-      .map((c) => {
-        const score = c.ensembleScore ?? c.randomForestScore;
-        return {
-          name: c.guideName,
-          gc: Math.round((c.gcContent || 0) * 100),
-          efficiency: score !== null ? parseFloat(score.toFixed(3)) : null,
-          hasMl: score !== null,
-          rank: c.finalRank,
-        };
-      });
-  }, [candidates]);
 
   // Feature Attribution Data (Uses persisted TreeSHAP LGB+GBR subset or labeled Heuristic Rules)
   const shapDisplay = useMemo(
@@ -325,8 +325,12 @@ export default function Dashboard() {
                 <div className="flex items-center gap-1.5 mr-1">
                   <FolderOpen size={14} className="text-zinc-500" />
                   <select
-                    value={activeProjectId}
-                    onChange={(e) => setActiveProjectId(Number(e.target.value))}
+                    value={resolvedProjectId}
+                    onChange={(e) => {
+                      const nextId = Number(e.target.value);
+                      setActiveProjectId(nextId);
+                      setLocation(`/dashboard?projectId=${nextId}`);
+                    }}
                     className="bg-white border border-zinc-200/80 text-zinc-800 font-sans text-xs rounded-xl px-2.5 h-9 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 shadow-2xs"
                   >
                     {projectList.map((p) => (
@@ -516,6 +520,26 @@ export default function Dashboard() {
                   <div key={i} className="h-10 w-full bg-zinc-100 rounded-xl animate-pulse" />
                 ))}
               </div>
+            </div>
+          ) : candidatesQuery.isError ? (
+            <div className="tx-card p-6 mb-8 border-rose-200 bg-rose-50/50 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <WarningCircle size={20} weight="regular" className="text-rose-600" />
+                <div>
+                  <span className="font-sans text-sm font-semibold text-rose-950 block">
+                    Failed to Load Candidates for Project #{resolvedProjectId}
+                  </span>
+                  <span className="font-sans text-xs text-rose-700">
+                    {candidatesQuery.error?.message || "Database candidate query failed."}
+                  </span>
+                </div>
+              </div>
+              <button
+                onClick={() => candidatesQuery.refetch()}
+                className="tx-btn-secondary px-3 py-1.5 text-xs text-rose-900 border-rose-200"
+              >
+                Retry
+              </button>
             </div>
           ) : !projectQuery.isError && candidates.length === 0 ? (
             /* Empty State */
@@ -799,134 +823,15 @@ export default function Dashboard() {
                 )}
               </TabsContent>
 
-              {/* TAB 2: Cutting Efficiency (Single Teal Series + Zinc Neutrals, Thin Gridlines) */}
+              {/* TAB 2: Cutting Efficiency & Full Multi-Model Analytics */}
               <TabsContent value="efficiency">
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  <div className="tx-card p-6 md:p-8">
-                    <h3 className="font-sans text-base font-semibold text-zinc-950 mb-1">
-                      ML Models vs Scaled Quality Heuristic (Top Guides)
-                    </h3>
-                    <p className="font-sans text-xs text-zinc-500 mb-6">
-                      Comparison of individual Azimuth tree surrogates, Weighted Ensemble (0–1), and Quality Heuristic (scaled 0–1).
-                    </p>
-
-                    <div className="h-[320px] w-full">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={efficiencyChartData}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#f4f4f5" vertical={false} />
-                          <XAxis
-                            dataKey="guide"
-                            tick={{ fill: "#52525b", fontSize: 11, fontFamily: "Geist Mono" }}
-                            axisLine={{ stroke: "#e4e4e7" }}
-                            tickLine={false}
-                          />
-                          <YAxis
-                            domain={[0, 1]}
-                            tick={{ fill: "#52525b", fontSize: 11, fontFamily: "Geist Mono" }}
-                            axisLine={false}
-                            tickLine={false}
-                          />
-                          <Tooltip
-                            contentStyle={{
-                              backgroundColor: "#ffffff",
-                              borderColor: "rgba(228, 228, 231, 0.8)",
-                              borderRadius: "12px",
-                              boxShadow: "0 10px 25px -5px rgba(15,23,42,0.06)",
-                              fontSize: "12px",
-                              fontFamily: "Geist",
-                              color: "#09090b",
-                            }}
-                          />
-                          {/* Multi-model comparison bars */}
-                          <Bar
-                            dataKey="randomforest"
-                            fill="#0F766E"
-                            name="Random Forest (Azimuth Surrogate)"
-                            radius={[6, 6, 0, 0]}
-                          />
-                          <Bar
-                            dataKey="gbr"
-                            fill="#0284c7"
-                            name="Gradient Boosting GBR (Azimuth Surrogate)"
-                            radius={[6, 6, 0, 0]}
-                          />
-                          <Bar
-                            dataKey="lightgbm"
-                            fill="#8b5cf6"
-                            name="LightGBM (Azimuth Surrogate)"
-                            radius={[6, 6, 0, 0]}
-                          />
-                          <Bar
-                            dataKey="ensemble"
-                            fill="#0f172a"
-                            name="Weighted Ensemble (50% LGB / 35% GBR / 15% RF)"
-                            radius={[6, 6, 0, 0]}
-                          />
-                          <Bar
-                            dataKey="heuristicNormalized"
-                            fill="#a1a1aa"
-                            name="Quality Heuristic (Scaled 0-1)"
-                            radius={[6, 6, 0, 0]}
-                          />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/70 text-[11px] font-sans text-zinc-500 mt-4">
-                      Note: Multi-model scoring is active across Random Forest, Gradient Boosting (GBR), and LightGBM models. Guides lacking complete 30-mer flanking context show N/A (null) without heuristic fallback fabrication.
-                    </div>
-                  </div>
-
-                  <div className="tx-card p-6 md:p-8">
-                    <h3 className="font-sans text-base font-semibold text-zinc-950 mb-1">
-                      GC % vs Cutting Efficiency Scatter
-                    </h3>
-                    <p className="font-sans text-xs text-zinc-500 mb-6">
-                      Observed distribution across {candidates.length} candidates in Project #{activeProjectId}.
-                    </p>
-
-                    <div className="h-[320px] w-full">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <ScatterChart>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#f4f4f5" />
-                          <XAxis
-                            dataKey="gc"
-                            name="GC Content"
-                            unit="%"
-                            tick={{ fill: "#52525b", fontSize: 11, fontFamily: "Geist Mono" }}
-                            axisLine={{ stroke: "#e4e4e7" }}
-                            tickLine={false}
-                          />
-                          <YAxis
-                            dataKey="efficiency"
-                            name="Efficiency"
-                            domain={[0, 1.0]}
-                            tick={{ fill: "#52525b", fontSize: 11, fontFamily: "Geist Mono" }}
-                            axisLine={false}
-                            tickLine={false}
-                          />
-                          <Tooltip
-                            cursor={{ strokeDasharray: "3 3", stroke: "#e4e4e7" }}
-                            contentStyle={{
-                              backgroundColor: "#ffffff",
-                              borderColor: "rgba(228, 228, 231, 0.8)",
-                              borderRadius: "12px",
-                              boxShadow: "0 10px 25px -5px rgba(15,23,42,0.06)",
-                              fontSize: "12px",
-                              fontFamily: "Geist",
-                            }}
-                          />
-                          {/* Single Teal Series (#0F766E) */}
-                          <Scatter name="Candidates" data={scatterData} fill="#0F766E" />
-                        </ScatterChart>
-                      </ResponsiveContainer>
-                    </div>
-
-                    <div className="text-[11px] font-sans text-zinc-500 text-center mt-4">
-                      Optimal SpCas9 cleavage activity typically clusters in the 40% – 60% GC range.
-                    </div>
-                  </div>
-                </div>
+                <CandidateAnalyticsCharts
+                  projectId={resolvedProjectId}
+                  candidates={candidates}
+                  isLoading={candidatesQuery.isLoading}
+                  isError={false}
+                  onRetry={() => candidatesQuery.refetch()}
+                />
               </TabsContent>
 
               {/* TAB 3: Feature Attribution (SHAP or Empirical Sequence Rules) */}

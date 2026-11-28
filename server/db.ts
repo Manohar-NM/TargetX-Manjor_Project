@@ -224,30 +224,50 @@ export async function createProject(input: {
   return { id: newProject.id };
 }
 
-export async function getProjectById(projectId: number, userId?: number) {
+export async function getProjectById(
+  projectId: number,
+  userId?: number,
+  options?: { includeLegacyWorkspaceUserId?: boolean }
+) {
   const db = await getDb();
   if (!db) return localStore.getProjectById(projectId, userId);
 
   const conditions = [eq(projects.id, projectId)];
-  if (userId) conditions.push(eq(projects.userId, userId));
+  if (userId) {
+    if (options?.includeLegacyWorkspaceUserId && userId !== 1) {
+      conditions.push(inArray(projects.userId, [userId, 1]));
+    } else {
+      conditions.push(eq(projects.userId, userId));
+    }
+  }
 
   const result = await db.select().from(projects).where(and(...conditions)).limit(1);
   return result.length > 0 ? result[0] : undefined;
 }
 
-export async function getUserProjects(userId: number, limit = 20, offset = 0) {
+export async function getUserProjects(
+  userId: number,
+  limit = 100,
+  offset = 0,
+  options?: { includeLegacyWorkspaceUserId?: boolean }
+) {
   const db = await getDb();
   if (!db) return localStore.getUserProjects(userId, limit, offset);
+
+  const ownerCondition =
+    options?.includeLegacyWorkspaceUserId && userId !== 1
+      ? inArray(projects.userId, [userId, 1])
+      : eq(projects.userId, userId);
 
   const [result, countResult] = await Promise.all([
     db
       .select()
       .from(projects)
-      .where(eq(projects.userId, userId))
+      .where(ownerCondition)
       .orderBy(desc(projects.updatedAt))
       .limit(limit)
       .offset(offset),
-    db.select({ count: count() }).from(projects).where(eq(projects.userId, userId)),
+    db.select({ count: count() }).from(projects).where(ownerCondition),
   ]);
 
   return { projects: result, total: countResult[0]?.count ?? 0 };

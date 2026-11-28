@@ -22,8 +22,10 @@ import Login from "./pages/Login";
 
 function ProtectedRoute({
   component: PageComponent,
+  params,
 }: {
-  component: ComponentType;
+  component: ComponentType<{ params?: { projectId?: string } }>;
+  params?: { projectId?: string };
 }) {
   const { loading, isAuthenticated } = useAuth();
   const [, setLocation] = useLocation();
@@ -53,7 +55,7 @@ function ProtectedRoute({
     return null;
   }
 
-  return <PageComponent />;
+  return <PageComponent params={params} />;
 }
 
 function PublicAuthRoute({
@@ -127,7 +129,7 @@ function Router() {
 
           {/* Pipeline execution */}
           <Route path="/pipeline/execution/:projectId">
-            {() => <ProtectedRoute component={PipelineExecution} />}
+            {(params) => <ProtectedRoute component={PipelineExecution} params={params} />}
           </Route>
 
           <Route path="/pipeline/execution">
@@ -136,7 +138,7 @@ function Router() {
 
           {/* Scientific results */}
           <Route path="/results/:projectId">
-            {() => <ProtectedRoute component={Results} />}
+            {(params) => <ProtectedRoute component={Results} params={params} />}
           </Route>
 
           <Route path="/results">
@@ -144,6 +146,10 @@ function Router() {
           </Route>
 
           {/* Dashboard */}
+          <Route path="/dashboard/:projectId">
+            {(params) => <ProtectedRoute component={Dashboard} params={params} />}
+          </Route>
+
           <Route path="/dashboard">
             {() => <ProtectedRoute component={Dashboard} />}
           </Route>

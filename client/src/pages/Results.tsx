@@ -8,6 +8,7 @@ import { motion } from "framer-motion";
 import { useLocation } from "wouter";
 import Sidebar from "@/components/Sidebar";
 import TopBar from "@/components/TopBar";
+import CandidateAnalyticsCharts from "@/components/CandidateAnalyticsCharts";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { useProject } from "@/contexts/ProjectContext";
@@ -56,17 +57,44 @@ export default function Results({ params }: { params?: { projectId?: string } })
     }
   }, [resolvedProjectId, activeProjectId, setActiveProjectId]);
 
-  const projectsListQuery = trpc.projects.list.useQuery();
+  const hasExplicitUrlProject = useMemo(() => {
+    const search = typeof window !== "undefined" ? window.location.search : "";
+    const qs = new URLSearchParams(search).get("projectId");
+    return Boolean(params?.projectId || (qs && /^\d+$/.test(qs)));
+  }, [params?.projectId]);
+
+  const projectsListQuery = trpc.projects.list.useQuery({ limit: 100 });
+  const projectList = projectsListQuery.data?.projects || [];
+
   const projectQuery = trpc.projects.get.useQuery(
     { projectId: resolvedProjectId! },
     { enabled: resolvedProjectId !== null && resolvedProjectId > 0, retry: 1 }
   );
+
+  useEffect(() => {
+    if (
+      !hasExplicitUrlProject &&
+      projectQuery.isError &&
+      projectsListQuery.isSuccess &&
+      projectList.length > 0 &&
+      resolvedProjectId !== projectList[0].id
+    ) {
+      setActiveProjectId(projectList[0].id);
+    }
+  }, [
+    hasExplicitUrlProject,
+    projectQuery.isError,
+    projectsListQuery.isSuccess,
+    projectList,
+    resolvedProjectId,
+    setActiveProjectId,
+  ]);
   const stagesQuery = trpc.pipeline.getStages.useQuery(
     { projectId: resolvedProjectId! },
     { enabled: resolvedProjectId !== null && !projectQuery.isError && !!projectQuery.data }
   );
   const candidatesQuery = trpc.candidates.list.useQuery(
-    { projectId: resolvedProjectId!, sortBy: "finalRank", sortOrder: "asc", limit: 500 },
+    { projectId: resolvedProjectId!, sortBy: "finalRank", sortOrder: "asc", limit: 1000 },
     { enabled: resolvedProjectId !== null && !projectQuery.isError && !!projectQuery.data, retry: 1 }
   );
   const shapQuery = trpc.shap.summary.useQuery(
@@ -79,7 +107,6 @@ export default function Results({ params }: { params?: { projectId?: string } })
   );
 
   const project = projectQuery.data;
-  const projectList = projectsListQuery.data?.projects || [];
   const candidates = candidatesQuery.data || [];
   const stages = stagesQuery.data || [];
 
@@ -349,7 +376,14 @@ export default function Results({ params }: { params?: { projectId?: string } })
 
                 <button
                   type="button"
-                  onClick={() => setLocation("/dashboard")}
+                  onClick={() => {
+                    const el = document.getElementById("analytics-charts");
+                    if (el) {
+                      el.scrollIntoView({ behavior: "smooth", block: "start" });
+                    } else {
+                      setLocation(resolvedProjectId ? `/dashboard?projectId=${resolvedProjectId}` : "/dashboard");
+                    }
+                  }}
                   className="tx-btn-secondary px-3.5 h-9 text-xs font-medium flex items-center gap-1.5"
                 >
                   <ArrowSquareOut size={14} />
@@ -558,6 +592,17 @@ export default function Results({ params }: { params?: { projectId?: string } })
                   </p>
                 </div>
               </div>
+
+              {/* Dynamic Persisted Analytics Charts */}
+              <CandidateAnalyticsCharts
+                id="analytics-charts"
+                projectId={resolvedProjectId}
+                candidates={candidates}
+                isLoading={candidatesQuery.isLoading}
+                isError={candidatesQuery.isError}
+                errorMessage={candidatesQuery.error?.message}
+                onRetry={() => candidatesQuery.refetch()}
+              />
 
               {/* Ranked gRNA Candidates Table */}
               <div className="tx-card p-6 md:p-8">
