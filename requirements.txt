@@ -1,12 +1,14 @@
 # TargetX Production Python ML Dependencies
 # Core Tree Ensemble (Azimuth RF + GBR + LightGBM) + TreeSHAP + DeepSpCas9 (CPU)
+# IMPORTANT: scikit-learn is pinned strictly to 1.8.0 to match the exact serialization
+# of models/random_forest_efficiency_v1.joblib & models/xgboost_efficiency_v1.joblib
+# (which serializes GradientBoostingRegressor._loss.closs via 1.8.0 Cython module '_loss').
 --extra-index-url https://download.pytorch.org/whl/cpu
 
-numpy>=2.0.0,<3.0.0
-scipy>=1.14.0,<2.0.0
-joblib>=1.5.0,<2.0.0
-scikit-learn>=1.8.0,<2.0.0; python_version >= "3.11"
-scikit-learn>=1.6.1,<1.8.0; python_version < "3.11"
-lightgbm>=4.6.0,<5.0.0
+numpy>=2.0.0,<2.5.0
+scipy>=1.14.0,<1.18.0
+joblib>=1.5.0,<1.6.0
+scikit-learn==1.8.0
+lightgbm>=4.6.0,<4.7.0
 shap>=0.47.0,<1.0.0
 torch>=2.5.0,<3.0.0

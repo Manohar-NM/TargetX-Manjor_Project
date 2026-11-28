@@ -88,7 +88,7 @@ function findBasePython() {
 function hasCoreMlPackages(pyBin) {
   const res = run(pyBin, [
     "-c",
-    "import numpy, scipy, joblib, sklearn, lightgbm, shap; print('OK')",
+    "import numpy, scipy, joblib, sklearn, lightgbm, shap; assert sklearn.__version__ == '1.8.0', sklearn.__version__; print('OK')",
   ]);
   return res.status === 0 && res.stdout.includes("OK");
 }
@@ -160,11 +160,11 @@ function installDependencies(pyBin) {
       "install",
       "--no-cache-dir",
       ...(pyBin.includes(".venv") ? [] : ["--break-system-packages"]),
-      "numpy>=2.0.0,<3.0.0",
-      "scipy>=1.14.0,<2.0.0",
-      "joblib>=1.5.0,<2.0.0",
-      "scikit-learn>=1.6.1,<2.0.0",
-      "lightgbm>=4.6.0,<5.0.0",
+      "numpy>=2.0.0,<2.5.0",
+      "scipy>=1.14.0,<1.18.0",
+      "joblib>=1.5.0,<1.6.0",
+      "scikit-learn==1.8.0",
+      "lightgbm>=4.6.0,<4.7.0",
       "shap>=0.47.0,<1.0.0",
     ];
     const coreRes = run(pyBin, coreArgs, { stdio: "inherit" });
@@ -201,35 +201,94 @@ import sklearn
 import lightgbm
 import shap
 
-for name in ("random_forest_efficiency_v1.joblib", "xgboost_efficiency_v1.joblib", "lightgbm_efficiency_v1.joblib"):
-    p = os.path.join("models", name)
-    assert os.path.exists(p), f"Missing model file: {p}"
-    obj = joblib.load(p)
-    assert getattr(obj, "n_features_in_", None) == 128, f"Invalid n_features_in_ for {name}"
+results = {
+    "python": sys.executable,
+    "pythonVersion": sys.version.split()[0],
+    "versions": {
+        "numpy": np.__version__,
+        "scipy": scipy.__version__,
+        "sklearn": sklearn.__version__,
+        "joblib": joblib.__version__,
+        "lightgbm": lightgbm.__version__,
+        "shap": shap.__version__,
+    },
+    "artifacts": {},
+    "failures": [],
+}
 
-torch_status = "unavailable"
+if sklearn.__version__ != "1.8.0":
+    results["failures"].append({
+        "artifact": "scikit-learn",
+        "reason": f"Expected scikit-learn==1.8.0, found {sklearn.__version__}",
+    })
+
+tree_specs = [
+    ("randomForest", "models/random_forest_efficiency_v1.joblib", 128),
+    ("gradientBoosting", "models/xgboost_efficiency_v1.joblib", 128),
+    ("lightgbm", "models/lightgbm_efficiency_v1.joblib", 128),
+]
+
+for key, rel_path, expected_features in tree_specs:
+    if not os.path.exists(rel_path):
+        reason = f"Missing model artifact file: {rel_path}"
+        results["artifacts"][key] = {"path": rel_path, "status": "failed", "reason": reason}
+        results["failures"].append({"artifact": rel_path, "reason": reason})
+        continue
+    try:
+        obj = joblib.load(rel_path)
+        n_feat = getattr(obj, "n_features_in_", None)
+        sk_ver = getattr(obj, "__getstate__", lambda: {})().get("_sklearn_version")
+        if expected_features is not None and n_feat != expected_features:
+            reason = f"Incompatible n_features_in_: expected {expected_features}, got {n_feat}"
+            results["artifacts"][key] = {"path": rel_path, "status": "failed", "reason": reason}
+            results["failures"].append({"artifact": rel_path, "reason": reason})
+            continue
+        results["artifacts"][key] = {
+            "path": rel_path,
+            "status": "ok",
+            "estimator": type(obj).__name__,
+            "nFeaturesIn": n_feat,
+            "serializedSklearnVersion": sk_ver,
+        }
+    except Exception as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+        results["artifacts"][key] = {"path": rel_path, "status": "failed", "reason": reason}
+        results["failures"].append({"artifact": rel_path, "reason": reason})
+
+deep_path = "models/deepspcas9_cnn_v2.pt"
 try:
     import torch
-    torch_status = torch.__version__
+    results["versions"]["torch"] = torch.__version__
+    if not os.path.exists(deep_path):
+        reason = f"Missing checkpoint file: {deep_path}"
+        results["artifacts"]["deepSpCas9"] = {"path": deep_path, "status": "failed", "reason": reason}
+        results["failures"].append({"artifact": deep_path, "reason": reason})
+    else:
+        ckpt = torch.load(deep_path, map_location="cpu", weights_only=False)
+        results["artifacts"]["deepSpCas9"] = {
+            "path": deep_path,
+            "status": "ok",
+            "format": "state_dict_wrapper" if isinstance(ckpt, dict) else type(ckpt).__name__,
+        }
 except Exception as exc:
-    torch_status = f"unavailable ({exc})"
+    results["versions"]["torch"] = f"unavailable ({exc})"
+    results["artifacts"]["deepSpCas9"] = {
+        "path": deep_path,
+        "status": "unavailable",
+        "reason": f"{type(exc).__name__}: {exc}",
+    }
 
-print(json.dumps({
-    "python": sys.executable,
-    "numpy": np.__version__,
-    "scipy": scipy.__version__,
-    "sklearn": sklearn.__version__,
-    "joblib": joblib.__version__,
-    "lightgbm": lightgbm.__version__,
-    "shap": shap.__version__,
-    "torch": torch_status,
-}))
+print(json.dumps(results))
+if results["failures"]:
+    sys.exit(1)
 `;
   const check = run(pyBin, ["-c", verifyScript]);
-  if (check.status !== 0) {
-    throw new Error(`Python ML verification failed:\n${check.stderr || check.stdout}`);
+  if (check.stdout && check.stdout.trim()) {
+    console.log(`[TargetX Python Setup] Artifact & dependency report: ${check.stdout.trim()}`);
   }
-  console.log(`[TargetX Python Setup] Verified runtime: ${check.stdout.trim()}`);
+  if (check.status !== 0) {
+    throw new Error(`Python ML artifact verification failed:\n${check.stderr || check.stdout}`);
+  }
 
   const smokePayload = JSON.stringify([
     { id: "smoke_1", sequence30: "AAAACTGTGAGTGTGGGACCTGCTGGGGGC" },
@@ -242,7 +301,17 @@ print(json.dumps({
   if (rfJson.status !== "success") {
     throw new Error(`predict_rf.py returned non-success status: ${rfRes.stdout}`);
   }
-  console.log("[TargetX Python Setup] predict_rf.py smoke test PASSED:", JSON.stringify(rfJson.predictions[0]));
+  const p0 = rfJson.predictions[0];
+  for (const field of ["randomForestScore", "xgboostScore", "lightgbmScore", "ensembleScore"]) {
+    if (typeof p0?.[field] !== "number" || !Number.isFinite(p0[field])) {
+      throw new Error(`predict_rf.py invalid ${field}: ${JSON.stringify(p0)}`);
+    }
+  }
+  const expectedEns = 0.5 * p0.lightgbmScore + 0.35 * p0.xgboostScore + 0.15 * p0.randomForestScore;
+  if (Math.abs(p0.ensembleScore - expectedEns) > 1e-4) {
+    throw new Error(`Ensemble formula mismatch: got ${p0.ensembleScore}, expected ${expectedEns}`);
+  }
+  console.log("[TargetX Python Setup] predict_rf.py smoke test PASSED:", JSON.stringify(p0));
 
   const deepRes = run(pyBin, [path.join("server", "ml", "predict_deepspcas9.py")], {
     input: smokePayload,
@@ -254,6 +323,25 @@ print(json.dumps({
       JSON.stringify(deepJson.predictions?.[0] ?? deepJson.error)
     );
   }
+
+  const shapRes = run(pyBin, [path.join("server", "ml", "predict_shap.py")], {
+    input: smokePayload,
+  });
+  if (shapRes.status !== 0) {
+    throw new Error(`predict_shap.py smoke test failed:\n${shapRes.stderr || shapRes.stdout}`);
+  }
+  const shapJson = JSON.parse(shapRes.stdout);
+  if (shapJson.status !== "success" || !Array.isArray(shapJson.explanations) || !shapJson.explanations[0]?.features?.length) {
+    throw new Error(`predict_shap.py returned unexpected output: ${shapRes.stdout}`);
+  }
+  console.log(
+    "[TargetX Python Setup] predict_shap.py smoke test PASSED:",
+    JSON.stringify({
+      status: shapJson.status,
+      explainedCount: shapJson.explainedCount,
+      shapSumPlusExpected: shapJson.explanations[0].shapSumPlusExpected,
+    })
+  );
 }
 
 function main() {
@@ -265,9 +353,24 @@ function main() {
   }
   console.log(`[TargetX Python Setup] Found Python ${base.version} at ${base.executable}`);
 
-  const targetPy = verifyOnly ? base.executable : ensureTargetInterpreter(base);
-  if (!verifyOnly) {
-    installDependencies(targetPy);
+  let targetPy = base.executable;
+  if (verifyOnly) {
+    for (const existing of getVenvPythonCandidates()) {
+      if (fs.existsSync(existing)) {
+        const info = probePythonBinary(existing);
+        if (info) {
+          targetPy = info.executable;
+          break;
+        }
+      }
+    }
+  } else {
+    targetPy = ensureTargetInterpreter(base);
+    if (renderOnly && hasCoreMlPackages(targetPy)) {
+      console.log(`[TargetX Python Setup] ${targetPy} already has scikit-learn==1.8.0 and core ML stack; skipping redundant pip install.`);
+    } else {
+      installDependencies(targetPy);
+    }
   }
   verifyRuntime(targetPy);
 }

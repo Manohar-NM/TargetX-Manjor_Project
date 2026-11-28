@@ -58,12 +58,16 @@ function probeExecutableRuns(candidate: string): boolean {
 }
 
 function probeExecutableHasMlStack(candidate: string): boolean {
-  const res = spawnSync(candidate, ["-c", "import numpy, scipy, joblib, sklearn, lightgbm"], {
-    cwd: PROJECT_ROOT,
-    stdio: "ignore",
-    timeout: 8000,
-    windowsHide: true,
-  });
+  const res = spawnSync(
+    candidate,
+    ["-c", "import numpy, scipy, joblib, sklearn, lightgbm; assert sklearn.__version__ == '1.8.0'"],
+    {
+      cwd: PROJECT_ROOT,
+      stdio: "ignore",
+      timeout: 8000,
+      windowsHide: true,
+    }
+  );
   return res.status === 0;
 }
 

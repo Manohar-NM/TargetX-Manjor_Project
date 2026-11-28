@@ -482,9 +482,9 @@ print(json.dumps(max_diffs))
       // Explicit override (including non-existent binary for failure tests) is honored verbatim
       expect(resolvePythonBinary("non_existent_binary_for_testing")).toBe("non_existent_binary_for_testing");
 
-      // Check requirements.txt exists and includes all required packages + CPU PyTorch index
+      // Check requirements.txt exists and strictly pins scikit-learn==1.8.0 + required packages + CPU PyTorch index
       const reqText = fs.readFileSync(path.join(PROJECT_ROOT, "requirements.txt"), "utf8");
-      for (const pkg of ["numpy", "scipy", "scikit-learn", "joblib", "lightgbm", "shap", "torch"]) {
+      for (const pkg of ["numpy", "scipy", "scikit-learn==1.8.0", "joblib", "lightgbm", "shap", "torch"]) {
         expect(reqText).toContain(pkg);
       }
       expect(reqText).toContain("https://download.pytorch.org/whl/cpu");
