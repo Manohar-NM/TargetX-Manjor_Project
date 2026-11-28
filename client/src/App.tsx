@@ -1,30 +1,98 @@
-import { useEffect } from "react";
+import { useEffect, type ComponentType } from "react";
+import { AnimatePresence, MotionConfig } from "framer-motion";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useAuth } from "@/_core/hooks/useAuth";
+import { startLogin } from "@/const";
+import PageTransition from "@/components/PageTransition";
 import NotFound from "@/pages/NotFound";
 import { Route, Switch, useLocation } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ProjectProvider } from "./contexts/ProjectContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
+
+import Landing from "./pages/Landing";
 import Home from "./pages/Home";
 import Pipeline from "./pages/Pipeline";
 import PipelineExecution from "./pages/PipelineExecution";
 import Results from "./pages/Results";
 import Dashboard from "./pages/Dashboard";
 import About from "./pages/About";
+import Login from "./pages/Login";
+
+function ProtectedRoute({
+  component: PageComponent,
+}: {
+  component: ComponentType;
+}) {
+  const { loading, isAuthenticated } = useAuth();
+  const [, setLocation] = useLocation();
+
+  useEffect(() => {
+    if (!loading && !isAuthenticated) {
+      if (import.meta.env.VITE_OAUTH_PORTAL_URL) {
+        startLogin();
+      } else {
+        setLocation("/login");
+      }
+    }
+  }, [loading, isAuthenticated, setLocation]);
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-zinc-600">
+        <div className="flex items-center gap-3 text-sm font-medium">
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-zinc-300 border-t-[#0F766E]" />
+          <span>Verifying session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return null;
+  }
+
+  return <PageComponent />;
+}
+
+function PublicAuthRoute({
+  initialMode,
+}: {
+  initialMode: "login" | "register";
+}) {
+  const { loading, isAuthenticated } = useAuth();
+  const [, setLocation] = useLocation();
+
+  useEffect(() => {
+    if (!loading && isAuthenticated) {
+      setLocation("/home");
+    }
+  }, [loading, isAuthenticated, setLocation]);
+
+  if (!loading && isAuthenticated) {
+    return null;
+  }
+
+  return <Login initialMode={initialMode} />;
+}
 
 const KNOWN_ROUTES = [
   "/",
+  "/home",
   "/pipeline",
   "/pipeline/execution",
   "/results",
   "/dashboard",
   "/about",
+  "/login",
+  "/register",
   "/404",
 ] as const;
 
 export function normalizeRoutePath(rawPath: string): string {
-  const cleaned = rawPath.replace(/[*`),.\]]+$/g, "").replace(/\/+$/, "") || "/";
+  const cleaned =
+    rawPath.replace(/[*`),.\]]+$/g, "").replace(/\/+$/, "") || "/";
   const lower = cleaned.toLowerCase();
   const matched = KNOWN_ROUTES.find((r) => r === lower);
   return matched ?? cleaned;
@@ -41,32 +109,78 @@ function Router() {
   }, [location, normalized, setLocation]);
 
   return (
-    <Switch location={normalized}>
-      <Route path="/" component={Home} />
-      <Route path="/pipeline" component={Pipeline} />
-      <Route path="/pipeline/execution/:projectId" component={PipelineExecution} />
-      <Route path="/pipeline/execution" component={PipelineExecution} />
-      <Route path="/results/:projectId" component={Results} />
-      <Route path="/results" component={Results} />
-      <Route path="/dashboard" component={Dashboard} />
-      <Route path="/about" component={About} />
-      <Route path="/404" component={NotFound} />
-      <Route component={NotFound} />
-    </Switch>
+    <AnimatePresence mode="wait">
+      <PageTransition key={normalized}>
+        <Switch location={normalized}>
+          {/* Public landing page */}
+          <Route path="/" component={Landing} />
+
+          {/* Authenticated home */}
+          <Route path="/home">
+            {() => <ProtectedRoute component={Home} />}
+          </Route>
+
+          {/* Authenticated scientific pipeline */}
+          <Route path="/pipeline">
+            {() => <ProtectedRoute component={Pipeline} />}
+          </Route>
+
+          {/* Pipeline execution */}
+          <Route path="/pipeline/execution/:projectId">
+            {() => <ProtectedRoute component={PipelineExecution} />}
+          </Route>
+
+          <Route path="/pipeline/execution">
+            {() => <ProtectedRoute component={PipelineExecution} />}
+          </Route>
+
+          {/* Scientific results */}
+          <Route path="/results/:projectId">
+            {() => <ProtectedRoute component={Results} />}
+          </Route>
+
+          <Route path="/results">
+            {() => <ProtectedRoute component={Results} />}
+          </Route>
+
+          {/* Dashboard */}
+          <Route path="/dashboard">
+            {() => <ProtectedRoute component={Dashboard} />}
+          </Route>
+
+          {/* Public information page */}
+          <Route path="/about" component={About} />
+
+          {/* Authentication */}
+          <Route path="/login">
+            {() => <PublicAuthRoute initialMode="login" />}
+          </Route>
+
+          <Route path="/register">
+            {() => <PublicAuthRoute initialMode="register" />}
+          </Route>
+
+          <Route path="/404" component={NotFound} />
+          <Route component={NotFound} />
+        </Switch>
+      </PageTransition>
+    </AnimatePresence>
   );
 }
 
 function App() {
   return (
     <ErrorBoundary>
-      <ThemeProvider defaultTheme="light">
-        <ProjectProvider>
-          <TooltipProvider>
-            <Toaster />
-            <Router />
-          </TooltipProvider>
-        </ProjectProvider>
-      </ThemeProvider>
+      <MotionConfig reducedMotion="user">
+        <ThemeProvider defaultTheme="light">
+          <ProjectProvider>
+            <TooltipProvider>
+              <Toaster />
+              <Router />
+            </TooltipProvider>
+          </ProjectProvider>
+        </ThemeProvider>
+      </MotionConfig>
     </ErrorBoundary>
   );
 }

@@ -17,7 +17,7 @@ export default function TopBar({ title, subtitle, pipelineStage }: TopBarProps) 
       initial={{ opacity: 0, y: -6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.2 }}
-      className="flex items-center justify-between h-16 px-6 md:px-10 xl:px-12 border-b border-zinc-200/60 bg-white/70 backdrop-blur-md sticky top-0 z-30"
+      className="tx-page-container flex items-center justify-between h-16 border-b border-zinc-200/60 bg-white/70 backdrop-blur-md sticky top-0 z-30"
     >
       <div className="flex items-center gap-4">
         <div>

@@ -93,7 +93,7 @@ const references = [
 
 export default function About() {
   return (
-    <div className="flex min-h-[100dvh] circuit-bg">
+    <div className="flex flex-col md:flex-row min-h-[100dvh] circuit-bg">
       <Sidebar />
 
       <main className="flex-1 min-w-0 flex flex-col min-h-[100dvh]">
@@ -102,7 +102,7 @@ export default function About() {
           subtitle="Platform Architecture & Computational Methodology"
         />
 
-        <div className="mx-auto w-full max-w-[1440px] px-6 md:px-10 xl:px-12 py-10 md:py-16 space-y-10">
+        <div className="tx-page-container py-8 md:py-12 space-y-10">
           {/* Platform Overview */}
           <section className="tx-card p-6 md:p-8">
             <div className="flex items-center gap-2 mb-2">

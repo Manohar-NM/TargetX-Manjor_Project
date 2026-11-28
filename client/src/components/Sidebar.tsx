@@ -4,6 +4,7 @@
  * Mobile: responsive sticky top bar with no horizontal scroll at 390px.
  */
 import { Link, useLocation } from "wouter";
+import { motion } from "framer-motion";
 import {
   House,
   GitFork,
@@ -14,7 +15,7 @@ import {
 } from "@phosphor-icons/react";
 
 const navItems = [
-  { path: "/", label: "Home", icon: House },
+  { path: "/home", label: "Home", icon: House },
   { path: "/pipeline", label: "Pipeline", icon: GitFork },
   { path: "/results", label: "Results", icon: FileText },
   { path: "/dashboard", label: "Dashboard", icon: ChartBar },
@@ -38,7 +39,7 @@ export default function Sidebar() {
     <>
       {/* Mobile Top Navigation (only below md, prevents horizontal scroll) */}
       <header className="md:hidden sticky top-0 z-50 w-full bg-white/90 backdrop-blur-md border-b border-zinc-200/80 px-4 py-2.5 flex items-center justify-between">
-        <Link href="/">
+        <Link href="/home">
           <div className="flex items-center gap-2 cursor-pointer">
             <div className="w-7 h-7 rounded-lg bg-zinc-950 flex items-center justify-center text-white">
               <Dna size={16} weight="regular" className="text-[#0F766E]" />
@@ -71,11 +72,11 @@ export default function Sidebar() {
         </nav>
       </header>
 
-      {/* Desktop Sidebar: fixed width 240px, sticky top-0 h-[100dvh], shrink-0 */}
-      <aside className="hidden md:flex w-[240px] sticky top-0 h-[100dvh] shrink-0 flex-col bg-white/80 backdrop-blur-md border-r border-zinc-200/60 z-40">
+      {/* Desktop Sidebar: fixed width 210px, sticky top-0 h-[100dvh], shrink-0 */}
+      <aside className="hidden md:flex w-[210px] sticky top-0 h-[100dvh] shrink-0 flex-col bg-white/80 backdrop-blur-md border-r border-zinc-200/60 z-40">
         {/* Brand area */}
         <div className="flex items-center h-20 px-6 border-b border-zinc-200/60">
-          <Link href="/">
+          <Link href="/home">
             <div className="flex items-center gap-3 overflow-hidden cursor-pointer">
               <div className="w-9 h-9 rounded-xl bg-zinc-950 flex items-center justify-center flex-shrink-0 text-white shadow-xs">
                 <Dna size={20} weight="regular" className="text-[#0F766E]" />
@@ -100,12 +101,19 @@ export default function Sidebar() {
             return (
               <Link key={item.path} href={item.path}>
                 <div
-                  className={`group flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm transition-all duration-150 cursor-pointer ${
+                  className={`relative group flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm transition-colors duration-150 cursor-pointer ${
                     isActive
-                      ? "bg-white text-zinc-950 font-semibold border border-zinc-200/80 shadow-xs"
-                      : "text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100/70 border border-transparent font-medium"
+                      ? "text-zinc-950 font-semibold"
+                      : "text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100/70 font-medium"
                   }`}
                 >
+                  {isActive && (
+                    <motion.span
+                      layoutId="sidebar-active-pill"
+                      transition={{ type: "spring", stiffness: 420, damping: 34 }}
+                      className="absolute inset-0 rounded-xl bg-white border border-zinc-200/80 shadow-xs -z-10"
+                    />
+                  )}
                   <Icon
                     size={20}
                     weight="regular"
@@ -115,7 +123,10 @@ export default function Sidebar() {
                   />
                   <span className="text-sm truncate font-sans flex-1">{item.label}</span>
                   {isActive && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] flex-shrink-0 status-pulse-teal" />
+                    <motion.span
+                      layoutId="sidebar-active-dot"
+                      className="w-1.5 h-1.5 rounded-full bg-[#0F766E] flex-shrink-0 status-pulse-teal"
+                    />
                   )}
                 </div>
               </Link>

@@ -9,39 +9,55 @@
  * - Stats row directly under hero (border-t pt-10 mt-0), item 1 flush left with H1
  * - Sections py-24, mb-10 under section headings
  */
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
+import { useAuth } from "@/_core/hooks/useAuth";
 import Sidebar from "@/components/Sidebar";
 import { HeroSequenceCard } from "@/components/HeroSequenceCard";
+import DnaStageExplorer from "@/components/DnaStageExplorer";
 import {
   ArrowRight,
   Brain,
-  Dna,
-  Target,
-  Flask,
-  ChartBar,
-  ShieldCheck,
-  Sparkle,
-  FileText,
   ChartLineUp,
-  SortAscending,
   FilePdf,
+  Flask,
+  ShieldCheck,
+  SortAscending,
 } from "@phosphor-icons/react";
 
 export default function Home() {
+  const { user, logout } = useAuth();
+  const [, setLocation] = useLocation();
+
   return (
-    <div className="flex min-h-[100dvh] circuit-bg">
+    <div className="flex flex-col md:flex-row min-h-[100dvh] circuit-bg">
       {/* Sidebar: fixed width 240px, sticky top-0 h-[100dvh], shrink-0 */}
       <Sidebar />
 
-      {/* Main Content: flex-1 min-w-0 */}
-      <main className="flex-1 min-w-0">
+      {/* Main Content: flex-1 min-w-0 w-full max-w-full overflow-x-hidden */}
+      <main className="flex-1 min-w-0 w-full max-w-full overflow-x-hidden">
         {/* Universal Page Container */}
-        <div className="mx-auto w-full max-w-[1440px] px-6 md:px-10 xl:px-12">
+        <div className="tx-page-container">
+          {/* Home Page Header Action */}
+          {user && (
+            <div className="flex items-center justify-between gap-3 pt-6 pb-2 border-b border-zinc-200/50">
+              <span className="text-xs font-sans text-zinc-500">
+                Welcome, <strong className="font-medium text-zinc-800">{user.name}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => logout().then(() => setLocation("/"))}
+                className="px-3.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950 transition-colors shadow-2xs"
+              >
+                Sign Out
+              </button>
+            </div>
+          )}
+
           {/* HERO SECTION */}
-          <section className="pt-16 lg:pt-24 pb-20">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-x-16 gap-y-12 items-start">
-              {/* Text Column (lg:col-span-7) */}
-              <div className="lg:col-span-7">
+          <section className="pt-10 lg:pt-14 pb-16">
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)] gap-x-8 xl:gap-x-12 gap-y-10 items-center">
+              {/* Text Column */}
+              <div className="min-w-0">
                 {/* 1. Badge (24px bottom margin -> mb-6) */}
                 <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white border border-zinc-200/80 shadow-2xs mb-6">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] status-pulse-teal" />
@@ -79,18 +95,18 @@ export default function Home() {
                 </div>
               </div>
 
-              {/* Card Column (lg:col-span-5) */}
-              <div className="lg:col-span-5 flex justify-center lg:justify-end">
+              {/* Card Column */}
+              <div className="min-w-0 w-full flex justify-center lg:justify-end">
                 <HeroSequenceCard />
               </div>
             </div>
           </section>
 
           {/* STATS ROW (directly under hero with border-t, pt-10, mt-0) */}
-          <section className="border-t border-zinc-200/80 pt-10 mt-0">
-            <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-zinc-200/80">
+          <section className="w-full min-w-0 border-t border-zinc-200/80 pt-10 mt-0">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))] divide-y sm:divide-y-0 sm:divide-x divide-zinc-200/80">
               {/* Item 1: First item's left edge is flush with H1 */}
-              <div className="pb-4 sm:pb-0 pr-6 lg:pr-8 pl-0">
+              <div className="min-w-0 pb-4 sm:pb-0 sm:pr-5 lg:pr-6 pl-0">
                 <span className="font-mono text-3xl md:text-4xl font-semibold text-zinc-950 tracking-tight block">
                   3
                 </span>
@@ -99,7 +115,7 @@ export default function Home() {
                 </span>
               </div>
 
-              <div className="py-4 sm:py-0 px-6 lg:px-8">
+              <div className="min-w-0 py-4 sm:py-0 sm:px-5 lg:px-6">
                 <span className="font-mono text-3xl md:text-4xl font-semibold text-zinc-950 tracking-tight block">
                   0.76
                 </span>
@@ -111,7 +127,7 @@ export default function Home() {
                 </span>
               </div>
 
-              <div className="py-4 sm:py-0 px-6 lg:px-8">
+              <div className="min-w-0 py-4 sm:py-0 sm:px-5 lg:px-6">
                 <span className="font-mono text-3xl md:text-4xl font-semibold text-zinc-950 tracking-tight block">
                   12,784
                 </span>
@@ -123,7 +139,7 @@ export default function Home() {
                 </span>
               </div>
 
-              <div className="pt-4 sm:pt-0 pl-6 lg:pl-8 pr-0">
+              <div className="min-w-0 pt-4 sm:pt-0 sm:pl-5 lg:pl-6 pr-0">
                 <span className="font-mono text-3xl md:text-4xl font-semibold text-zinc-950 tracking-tight block">
                   30
                 </span>
@@ -134,183 +150,8 @@ export default function Home() {
             </div>
           </section>
 
-          {/* SECTION: ANALYSIS PIPELINE (py-24 between major sections) */}
-          <section className="py-24">
-            <div className="mb-10 text-left">
-              <div className="flex items-center gap-2 mb-2">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E]" />
-                <span className="font-sans text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                  Computational Workflow
-                </span>
-              </div>
-              <h2 className="font-sans text-2xl md:text-3xl font-semibold tracking-tight text-zinc-950">
-                Eight-Stage Analysis Pipeline
-              </h2>
-              <p className="font-sans text-sm text-zinc-600 mt-1 max-w-xl">
-                An end-to-end computational path from research goal input to publication-ready verification.
-              </p>
-            </div>
-
-            {/* Bento Grid: Mixed Spans with 3 Large Tiles */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-5">
-              {/* Stage 01: AI Goal Parsing */}
-              <div className="tx-card p-6 md:p-8 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <span className="font-mono text-xs font-semibold text-zinc-400">01</span>
-                    <Brain size={22} weight="regular" className="text-zinc-700" />
-                  </div>
-                  <h3 className="font-sans text-base font-semibold text-zinc-950 mb-1.5">
-                    AI Goal Parsing
-                  </h3>
-                  <p className="font-sans text-sm text-zinc-600 leading-relaxed">
-                    Extracts organism, target phenotype, disease association, and gene locus from natural language queries.
-                  </p>
-                </div>
-              </div>
-
-              {/* Stage 02: Gene Identification */}
-              <div className="tx-card p-6 md:p-8 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <span className="font-mono text-xs font-semibold text-zinc-400">02</span>
-                    <Dna size={22} weight="regular" className="text-zinc-700" />
-                  </div>
-                  <h3 className="font-sans text-base font-semibold text-zinc-950 mb-1.5">
-                    Gene Identification
-                  </h3>
-                  <p className="font-sans text-sm text-zinc-600 leading-relaxed">
-                    Maps candidate genes to NCBI and Ensembl reference transcripts with exon boundary verification.
-                  </p>
-                </div>
-              </div>
-
-              {/* Stage 04: gRNA Generation — LARGE TILE (md:col-span-2) */}
-              <div className="tx-card p-6 md:p-8 md:col-span-2 flex flex-col justify-between relative overflow-hidden bg-white">
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <span className="font-mono text-xs font-semibold text-[#0F766E]">04 · Core Generation</span>
-                    <Flask size={24} weight="regular" className="text-[#0F766E]" />
-                  </div>
-                  <h3 className="font-sans text-lg font-semibold text-zinc-950 mb-2">
-                    gRNA Generation & Filtering
-                  </h3>
-                  <p className="font-sans text-sm text-zinc-600 leading-relaxed max-w-lg mb-6">
-                    Generates 20-nt spacer candidates adjacent to canonical NGG and alternate PAM sites. 
-                    Filters homopolymer runs (≥4 nt), extreme GC content (&lt;35% or &gt;75%), and internal self-complementarity loops.
-                  </p>
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-zinc-50 border border-zinc-200/70 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-zinc-700">
-                  <span>Candidate Pool: <strong className="text-zinc-950">47 Guides</strong></span>
-                  <span>GC Target: <strong className="text-zinc-950">40% – 65%</strong></span>
-                  <span>PAM Filter: <strong className="text-[#0F766E]">5' SpCas9 NGG</strong></span>
-                </div>
-              </div>
-
-              {/* Stage 06: Off-target Specificity — LARGE TILE (md:col-span-2) */}
-              <div className="tx-card p-6 md:p-8 md:col-span-2 flex flex-col justify-between relative overflow-hidden bg-white">
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <span className="font-mono text-xs font-semibold text-[#0F766E]">06 · Genomic Safety</span>
-                    <ShieldCheck size={24} weight="regular" className="text-[#0F766E]" />
-                  </div>
-                  <h3 className="font-sans text-lg font-semibold text-zinc-950 mb-2">
-                    Off-Target Specificity Profiling
-                  </h3>
-                  <p className="font-sans text-sm text-zinc-600 leading-relaxed max-w-lg mb-6">
-                    Genome-wide off-target alignment requires indexed reference genome assemblies. Without indexed reference files for custom inputs, off-target specificity is strictly reported as UNASSESSED to maintain scientific integrity.
-                  </p>
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-zinc-50 border border-zinc-200/70 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-zinc-700">
-                  <span>Alignment: <strong className="text-zinc-950">Reference Dependent</strong></span>
-                  <span>Fabrication: <strong className="text-zinc-950">Zero Synthetic Calls</strong></span>
-                  <span>Status: <strong className="text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200/70">UNASSESSED</strong></span>
-                </div>
-              </div>
-
-              {/* Stage 03: PAM Scanning */}
-              <div className="tx-card p-6 md:p-8 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <span className="font-mono text-xs font-semibold text-zinc-400">03</span>
-                    <Target size={22} weight="regular" className="text-zinc-700" />
-                  </div>
-                  <h3 className="font-sans text-base font-semibold text-zinc-950 mb-1.5">
-                    PAM Scanning
-                  </h3>
-                  <p className="font-sans text-sm text-zinc-600 leading-relaxed">
-                    Identifies canonical SpCas9 (NGG) and alternative PAM motifs on both coding and non-coding strands.
-                  </p>
-                </div>
-              </div>
-
-              {/* Stage 05: Efficiency Scoring */}
-              <div className="tx-card p-6 md:p-8 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <span className="font-mono text-xs font-semibold text-zinc-400">05</span>
-                    <ChartBar size={22} weight="regular" className="text-zinc-700" />
-                  </div>
-                  <h3 className="font-sans text-base font-semibold text-zinc-950 mb-1.5">
-                    Efficiency Scoring
-                  </h3>
-                  <p className="font-sans text-sm text-zinc-600 leading-relaxed">
-                    Multi-model tree ensemble (50% LGBM, 35% GBR, 15% RF) predicting continuous Azimuth on-target efficacy surrogates (0–1).
-                  </p>
-                </div>
-              </div>
-
-              {/* Stage 07: Feature Attribution — LARGE TILE (md:col-span-3) */}
-              <div className="tx-card p-6 md:p-8 md:col-span-3 flex flex-col justify-between relative overflow-hidden bg-white">
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <span className="font-mono text-xs font-semibold text-[#0F766E]">07 · Interpretability</span>
-                    <Sparkle size={24} weight="regular" className="text-[#0F766E]" />
-                  </div>
-                  <h3 className="font-sans text-lg font-semibold text-zinc-950 mb-2">
-                    Empirical Feature Attribution & Explainability
-                  </h3>
-                  <p className="font-sans text-sm text-zinc-600 leading-relaxed max-w-2xl mb-6">
-                    Every evaluated candidate is accompanied by empirical sequence feature attribution across biophysical sequence determinants,
-                    including GC content balance, position-20 guanine preference, dinucleotide GG counts, and homopolymer penalties using Rule Set 2 weights.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/70">
-                    <span className="text-[12px] font-sans text-zinc-500 block">Top Positive Driver</span>
-                    <span className="font-mono text-xs font-semibold text-zinc-950">gc_content (+0.142)</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/70">
-                    <span className="text-[12px] font-sans text-zinc-500 block">Position Preference</span>
-                    <span className="font-mono text-xs font-semibold text-zinc-950">position_1_G (+0.087)</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/70">
-                    <span className="text-[12px] font-sans text-zinc-500 block">Penalty Metric</span>
-                    <span className="font-mono text-xs font-semibold text-zinc-950">homopolymer_run (-0.031)</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Stage 08: Report Synthesis */}
-              <div className="tx-card p-6 md:p-8 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <span className="font-mono text-xs font-semibold text-zinc-400">08</span>
-                    <FileText size={22} weight="regular" className="text-zinc-700" />
-                  </div>
-                  <h3 className="font-sans text-base font-semibold text-zinc-950 mb-1.5">
-                    Report Synthesis
-                  </h3>
-                  <p className="font-sans text-sm text-zinc-600 leading-relaxed">
-                    Compiles audit logs, model metrics, ranked candidates, and radar profile plots into a PDF research summary.
-                  </p>
-                </div>
-              </div>
-            </div>
-          </section>
+          {/* SECTION: INTERACTIVE DNA-TRACK STAGE EXPLORER */}
+          <DnaStageExplorer />
 
           {/* SECTION: CORE CAPABILITIES (py-24, left aligned) */}
           <section className="py-24 border-t border-zinc-200/60">

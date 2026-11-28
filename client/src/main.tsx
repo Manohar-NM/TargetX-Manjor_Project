@@ -18,7 +18,14 @@ const redirectToLoginIfUnauthorized = (error: unknown) => {
 
   if (!isUnauthorized) return;
 
-  startLogin();
+  if (import.meta.env.VITE_OAUTH_PORTAL_URL) {
+    startLogin();
+  } else if (
+    window.location.pathname !== "/login" &&
+    window.location.pathname !== "/register"
+  ) {
+    window.location.href = "/login";
+  }
 };
 
 queryClient.getQueryCache().subscribe(event => {
