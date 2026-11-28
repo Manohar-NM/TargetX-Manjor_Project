@@ -26,13 +26,25 @@ import json
 import os
 import sys
 import warnings
-import numpy as np
 
 warnings.filterwarnings("ignore")
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+_ENV_PROJECT_ROOT = os.environ.get("PROJECT_ROOT", "").strip()
+PROJECT_ROOT = (
+    _ENV_PROJECT_ROOT
+    if _ENV_PROJECT_ROOT and os.path.isdir(os.path.join(_ENV_PROJECT_ROOT, "models"))
+    else os.path.dirname(os.path.dirname(SCRIPT_DIR))
+)
 MODELS_DIR = os.path.join(PROJECT_ROOT, "models")
+
+try:
+    import numpy as np
+except ImportError as np_err:
+    np = None
+    _NUMPY_IMPORT_ERROR = str(np_err)
+else:
+    _NUMPY_IMPORT_ERROR = None
 
 # Import exact feature encoder and validator to guarantee 100% encoder parity
 sys.path.insert(0, SCRIPT_DIR)
@@ -84,6 +96,9 @@ def group_shap_features(shap_vec, feat_vec, seq):
 
 def main():
     try:
+        if _NUMPY_IMPORT_ERROR is not None:
+            raise ImportError(f"NumPy runtime unavailable: {_NUMPY_IMPORT_ERROR}")
+
         models_dir = os.environ.get("TARGETX_MODELS_DIR") or MODELS_DIR
         for i in range(1, len(sys.argv)):
             if sys.argv[i] == "--models-dir" and i + 1 < len(sys.argv):

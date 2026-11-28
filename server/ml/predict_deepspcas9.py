@@ -42,7 +42,12 @@ warnings.filterwarnings("ignore")
 
 # Resolve project base directories dynamically
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+_ENV_PROJECT_ROOT = os.environ.get("PROJECT_ROOT", "").strip()
+PROJECT_ROOT = (
+    _ENV_PROJECT_ROOT
+    if _ENV_PROJECT_ROOT and os.path.isdir(os.path.join(_ENV_PROJECT_ROOT, "models"))
+    else os.path.dirname(os.path.dirname(SCRIPT_DIR))
+)
 MODEL_PATH = os.path.join(PROJECT_ROOT, "models", "deepspcas9_cnn_v2.pt")
 
 CANONICAL_BASES = set("ACGTacgt")

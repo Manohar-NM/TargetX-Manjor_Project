@@ -6,7 +6,10 @@ import {
 } from "./pipeline/dnaProcessor";
 import {
   predictRandomForestScores,
+  predictDeepSpCas9Scores,
   predictTreeShapAttributions,
+  resolvePythonBinary,
+  clearPythonBinaryCache,
   Candidate30merInput,
 } from "./pipeline/mlPredictor";
 import { spawnSync } from "child_process";
@@ -466,6 +469,63 @@ print(json.dumps(max_diffs))
     const gbr = mlRes.xgboostScores.get("shap_cand_1")!;
     const weightedBoostedPred = (0.50 / 0.85) * lgb + (0.35 / 0.85) * gbr;
     expect(exp.shapSumPlusExpected!).toBeCloseTo(weightedBoostedPred, 4);
+  });
+
+  it("deterministically resolves Python executable, runs exact 50/35/15 ensemble + DeepSpCas9, and honors overrides", async () => {
+    const prevEnvPy = process.env.PYTHON_PATH;
+    try {
+      clearPythonBinaryCache();
+      delete process.env.PYTHON_PATH;
+      const detected = resolvePythonBinary();
+      expect(detected.length).toBeGreaterThan(0);
+
+      // Explicit override (including non-existent binary for failure tests) is honored verbatim
+      expect(resolvePythonBinary("non_existent_binary_for_testing")).toBe("non_existent_binary_for_testing");
+
+      // Check requirements.txt exists and includes all required packages + CPU PyTorch index
+      const reqText = fs.readFileSync(path.join(PROJECT_ROOT, "requirements.txt"), "utf8");
+      for (const pkg of ["numpy", "scipy", "scikit-learn", "joblib", "lightgbm", "shap", "torch"]) {
+        expect(reqText).toContain(pkg);
+      }
+      expect(reqText).toContain("https://download.pytorch.org/whl/cpu");
+
+      const inputs: Candidate30merInput[] = [
+        { id: "prod_verify_1", sequence30: "AAAACTGTGAGTGTGGGACCTGCTGGGGGC" },
+        { id: "prod_verify_2", sequence30: "CAGATACATCTTGTCCAAAATGGCAAGGAT" },
+      ];
+
+      const [treeRes, deepRes] = await Promise.all([
+        predictRandomForestScores(inputs),
+        predictDeepSpCas9Scores(inputs),
+      ]);
+
+      expect(treeRes.status).toBe("success");
+      expect(treeRes.models?.randomForest).toBe("random_forest_efficiency_v1.joblib");
+      expect(treeRes.models?.xgboost).toBe("xgboost_efficiency_v1.joblib");
+      expect(treeRes.models?.lightgbm).toBe("lightgbm_efficiency_v1.joblib");
+
+      for (const inp of inputs) {
+        const rf = treeRes.scores.get(inp.id)!;
+        const gbr = treeRes.xgboostScores.get(inp.id)!;
+        const lgb = treeRes.lightgbmScores.get(inp.id)!;
+        const ens = treeRes.ensembleScores.get(inp.id)!;
+        expect(Number.isFinite(rf)).toBe(true);
+        expect(Number.isFinite(gbr)).toBe(true);
+        expect(Number.isFinite(lgb)).toBe(true);
+        expect(Number.isFinite(ens)).toBe(true);
+        expect(ens).toBeCloseTo(0.5 * lgb + 0.35 * gbr + 0.15 * rf, 5);
+
+        const deepScore = deepRes.scores.get(inp.id)!;
+        expect(deepRes.status).toBe("success");
+        expect(Number.isFinite(deepScore)).toBe(true);
+        expect(deepScore).toBeGreaterThanOrEqual(0);
+        expect(deepScore).toBeLessThanOrEqual(100);
+      }
+    } finally {
+      if (prevEnvPy !== undefined) process.env.PYTHON_PATH = prevEnvPy;
+      else delete process.env.PYTHON_PATH;
+      clearPythonBinaryCache();
+    }
   });
 });
 

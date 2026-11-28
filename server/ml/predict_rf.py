@@ -40,14 +40,26 @@ import sys
 import os
 import json
 import warnings
-import numpy as np
+
+try:
+    import numpy as np
+except ImportError as np_err:
+    np = None
+    _NUMPY_IMPORT_ERROR = str(np_err)
+else:
+    _NUMPY_IMPORT_ERROR = None
 
 # Suppress sklearn feature names warnings for models fitted with feature names
 warnings.filterwarnings("ignore", category=UserWarning)
 
 # Resolve base directories
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+_ENV_PROJECT_ROOT = os.environ.get("PROJECT_ROOT", "").strip()
+PROJECT_ROOT = (
+    _ENV_PROJECT_ROOT
+    if _ENV_PROJECT_ROOT and os.path.isdir(os.path.join(_ENV_PROJECT_ROOT, "models"))
+    else os.path.dirname(os.path.dirname(SCRIPT_DIR))
+)
 MODELS_DIR = os.path.join(PROJECT_ROOT, "models")
 
 RF_MODEL_PATH = os.path.join(MODELS_DIR, "random_forest_efficiency_v1.joblib")
@@ -140,6 +152,9 @@ def load_models(models_dir=None):
 
 def main():
     try:
+        if _NUMPY_IMPORT_ERROR is not None:
+            raise ImportError(f"NumPy runtime unavailable: {_NUMPY_IMPORT_ERROR}")
+
         models_dir_override = None
         if len(sys.argv) > 1:
             for idx_arg in range(1, len(sys.argv)):

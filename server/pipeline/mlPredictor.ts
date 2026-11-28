@@ -6,7 +6,7 @@
  * non-blocking child_process.spawn.
  */
 
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -37,8 +37,110 @@ const PYTHON_RUNNER_PATH = path.resolve(PROJECT_ROOT, "server", "ml", "predict_r
 const DEEPSPCAS9_RUNNER_PATH = path.resolve(PROJECT_ROOT, "server", "ml", "predict_deepspcas9.py");
 const SHAP_RUNNER_PATH = path.resolve(PROJECT_ROOT, "server", "ml", "predict_shap.py");
 
-function getPythonBinary(overridePath?: string): string {
-  return overridePath || process.env.PYTHON_PATH || "python";
+let cachedPythonResolution: { cacheKey: string; binary: string } | null = null;
+
+export function clearPythonBinaryCache(): void {
+  cachedPythonResolution = null;
+}
+
+function isPathLike(candidate: string): boolean {
+  return path.isAbsolute(candidate) || candidate.includes("/") || candidate.includes("\\");
+}
+
+function probeExecutableRuns(candidate: string): boolean {
+  const res = spawnSync(candidate, ["-c", "import sys; sys.exit(0)"], {
+    cwd: PROJECT_ROOT,
+    stdio: "ignore",
+    timeout: 4000,
+    windowsHide: true,
+  });
+  return res.status === 0;
+}
+
+function probeExecutableHasMlStack(candidate: string): boolean {
+  const res = spawnSync(candidate, ["-c", "import numpy, scipy, joblib, sklearn, lightgbm"], {
+    cwd: PROJECT_ROOT,
+    stdio: "ignore",
+    timeout: 8000,
+    windowsHide: true,
+  });
+  return res.status === 0;
+}
+
+/**
+ * Deterministically resolves the Python executable for ML subprocesses.
+ * - Honors explicit `overridePath` verbatim (preserving test/custom failure paths).
+ * - Resolves relative or absolute `PYTHON_PATH` against `PROJECT_ROOT`.
+ * - Probes `.venv` / `venv` / `/opt/venv` and system `python3` / `python` without
+ *   blindly assuming any single binary exists, preferring an interpreter where
+ *   the Stage 5 ML stack (`numpy`, `scipy`, `joblib`, `sklearn`, `lightgbm`) is installed.
+ */
+export function resolvePythonBinary(overridePath?: string): string {
+  if (overridePath && overridePath.trim().length > 0) {
+    return overridePath.trim();
+  }
+
+  const envRaw = (process.env.PYTHON_PATH || "").trim();
+  const cacheKey = `${PROJECT_ROOT}::${envRaw}`;
+  if (cachedPythonResolution && cachedPythonResolution.cacheKey === cacheKey) {
+    return cachedPythonResolution.binary;
+  }
+
+  const candidates: string[] = [];
+  if (envRaw) {
+    candidates.push(isPathLike(envRaw) && !path.isAbsolute(envRaw) ? path.resolve(PROJECT_ROOT, envRaw) : envRaw);
+  }
+
+  if (process.platform === "win32") {
+    candidates.push(
+      path.resolve(PROJECT_ROOT, ".venv", "Scripts", "python.exe"),
+      path.resolve(PROJECT_ROOT, "venv", "Scripts", "python.exe"),
+      "python",
+      "python3"
+    );
+  } else {
+    candidates.push(
+      path.resolve(PROJECT_ROOT, ".venv", "bin", "python3"),
+      path.resolve(PROJECT_ROOT, ".venv", "bin", "python"),
+      path.resolve(PROJECT_ROOT, "venv", "bin", "python3"),
+      path.resolve(PROJECT_ROOT, "venv", "bin", "python"),
+      "/opt/venv/bin/python3",
+      "/opt/venv/bin/python",
+      "/opt/render/project/src/.venv/bin/python3",
+      "/opt/render/project/src/.venv/bin/python",
+      "python3",
+      "python",
+      "/usr/bin/python3",
+      "/usr/local/bin/python3"
+    );
+  }
+
+  const seen = new Set<string>();
+  const workingInterpreters: string[] = [];
+  let chosen: string | null = null;
+
+  for (const cand of candidates) {
+    if (!cand || seen.has(cand)) continue;
+    seen.add(cand);
+    if (isPathLike(cand) && !fs.existsSync(cand)) continue;
+    if (!probeExecutableRuns(cand)) continue;
+    workingInterpreters.push(cand);
+    if (probeExecutableHasMlStack(cand)) {
+      chosen = cand;
+      break;
+    }
+  }
+
+  if (!chosen) {
+    chosen = workingInterpreters[0] || (process.platform === "win32" ? "python" : "python3");
+  }
+
+  cachedPythonResolution = { cacheKey, binary: chosen };
+  return chosen;
+}
+
+export function getPythonBinary(overridePath?: string): string {
+  return resolvePythonBinary(overridePath);
 }
 
 export interface Candidate30merInput {
@@ -173,7 +275,7 @@ export async function predictRandomForestScores(
 ): Promise<MlPredictionBatchResult> {
   const startTime = Date.now();
   const timeoutMs = options.timeoutMs ?? 60000;
-  const pythonBin = options.pythonPath || process.env.PYTHON_PATH || "python";
+  const pythonBin = getPythonBinary(options.pythonPath);
 
   if (!inputs || inputs.length === 0) {
     return {
@@ -206,6 +308,7 @@ export async function predictRandomForestScores(
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, PYTHONUNBUFFERED: "1" },
     });
+    child.stdin.on("error", () => {});
 
     const timer = setTimeout(() => {
       if (!isSettled) {
@@ -520,6 +623,7 @@ export async function predictDeepSpCas9Scores(
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, PYTHONUNBUFFERED: "1" },
     });
+    child.stdin.on("error", () => {});
 
     const timer = setTimeout(() => {
       if (!isSettled) {
@@ -722,6 +826,7 @@ export async function predictTreeShapAttributions(
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, PYTHONUNBUFFERED: "1" },
     });
+    child.stdin.on("error", () => {});
 
     const timer = setTimeout(() => {
       if (!isSettled) {
