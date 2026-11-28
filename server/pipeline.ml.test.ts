@@ -6,9 +6,12 @@ import {
 } from "./pipeline/dnaProcessor";
 import {
   predictRandomForestScores,
+  predictTreeShapAttributions,
   Candidate30merInput,
 } from "./pipeline/mlPredictor";
 import { spawnSync } from "child_process";
+import fs from "fs";
+import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -378,6 +381,91 @@ print(json.dumps(max_diffs))
     expect(d.lightgbmScore).toBeNull();
     expect(d.ensembleScore).toBeNull();
     expect(d.status).toBe("spawn_error");
+  });
+
+  // ── 10. Phase 1: Partial Model Failure & Genuine TreeSHAP Verification ──
+  it("reports partial status, failedModels, and preserves surviving predictions when one model artifact is missing", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tx-partial-models-"));
+    try {
+      // Copy ONLY random_forest and xgboost (GBR) into temp dir; omit lightgbm
+      fs.copyFileSync(
+        path.resolve(PROJECT_ROOT, "models", "random_forest_efficiency_v1.joblib"),
+        path.join(tmpDir, "random_forest_efficiency_v1.joblib")
+      );
+      fs.copyFileSync(
+        path.resolve(PROJECT_ROOT, "models", "xgboost_efficiency_v1.joblib"),
+        path.join(tmpDir, "xgboost_efficiency_v1.joblib")
+      );
+
+      const inputs: Candidate30merInput[] = [
+        { id: "cand_partial", sequence30: "AAAACTGTGAGTGTGGGACCTGCTGGGGGC" },
+      ];
+      const result = await predictRandomForestScores(inputs, { modelsDir: tmpDir });
+
+      expect(result.status).toBe("partial");
+      expect(result.success).toBe(false);
+      expect(result.failedModels?.lightgbm).toContain("missing_model_file");
+
+      const item = result.details[0];
+      expect(item.status).toBe("partial");
+      expect(item.lightgbmScore).toBeNull();
+      expect(typeof item.randomForestScore).toBe("number");
+      expect(typeof item.xgboostScore).toBe("number");
+      expect(typeof item.ensembleScore).toBe("number");
+
+      // Renormalized weights over GBR (0.35) + RF (0.15) = (0.35/0.50)*GBR + (0.15/0.50)*RF
+      const expectedRenorm = (0.35 / 0.50) * item.xgboostScore! + (0.15 / 0.50) * item.randomForestScore!;
+      expect(item.ensembleScore!).toBeCloseTo(expectedRenorm, 5);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports error status with explicit failedModels when all model artifacts are missing", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tx-empty-models-"));
+    try {
+      const inputs: Candidate30merInput[] = [
+        { id: "cand_none", sequence30: "AAAACTGTGAGTGTGGGACCTGCTGGGGGC" },
+      ];
+      const result = await predictRandomForestScores(inputs, { modelsDir: tmpDir });
+
+      expect(result.status).toBe("error");
+      expect(result.success).toBe(false);
+      expect(result.failedModels?.randomForest).toContain("missing_model_file");
+      expect(result.failedModels?.xgboost).toContain("missing_model_file");
+      expect(result.failedModels?.lightgbm).toContain("missing_model_file");
+      expect(result.scores.get("cand_none")).toBeNull();
+      expect(result.ensembleScores.get("cand_none")).toBeNull();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("computes genuine additive TreeSHAP attributions linked to boosted tree models", async () => {
+    const inputs: Candidate30merInput[] = [
+      { id: "shap_cand_1", sequence30: "AAAACTGTGAGTGTGGGACCTGCTGGGGGC" },
+    ];
+    const [mlRes, shapRes] = await Promise.all([
+      predictRandomForestScores(inputs),
+      predictTreeShapAttributions(inputs),
+    ]);
+
+    expect(shapRes.status).toBe("success");
+    expect(shapRes.attributionType).toBe("tree_shap");
+    expect(shapRes.explainedCount).toBe(1);
+    expect(shapRes.modelUsed).toContain("lightgbm_efficiency_v1.joblib");
+    expect(shapRes.modelUsed).toContain("xgboost_efficiency_v1.joblib");
+
+    const exp = shapRes.explanations[0];
+    expect(exp.id).toBe("shap_cand_1");
+    expect(exp.attributionType).toBe("tree_shap");
+    expect(exp.features.length).toBe(14);
+
+    // Shapley additivity check against weighted LGB (50/85) + GBR (35/85) prediction
+    const lgb = mlRes.lightgbmScores.get("shap_cand_1")!;
+    const gbr = mlRes.xgboostScores.get("shap_cand_1")!;
+    const weightedBoostedPred = (0.50 / 0.85) * lgb + (0.35 / 0.85) * gbr;
+    expect(exp.shapSumPlusExpected!).toBeCloseTo(weightedBoostedPred, 4);
   });
 });
 

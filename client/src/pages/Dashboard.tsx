@@ -42,6 +42,12 @@ import {
   Dna,
 } from "@phosphor-icons/react";
 import { generateTargetXPdfReport, calculateGrnaHeuristicScore } from "@/lib/generatePdfReport";
+import {
+  buildEfficiencyChartData,
+  buildOffTargetNoticeContext,
+  buildShapAttributionDisplay,
+  DASHBOARD_RANKING_DESCRIPTION,
+} from "@/lib/phase1DisplayHelpers";
 import { toast } from "sonner";
 import { useProject } from "@/contexts/ProjectContext";
 import { trpc } from "@/lib/trpc";
@@ -59,7 +65,7 @@ export default function Dashboard() {
   );
 
   const candidatesQuery = trpc.candidates.list.useQuery(
-    { projectId: activeProjectId, sortBy: "finalRank", sortOrder: "asc" },
+    { projectId: activeProjectId, sortBy: "finalRank", sortOrder: "asc", limit: 500 },
     { enabled: activeProjectId > 0 && !projectQuery.isError && !!projectQuery.data, retry: 1 }
   );
 
@@ -155,17 +161,7 @@ export default function Dashboard() {
 
   // Model Comparison BarChart Data (Top 8 candidates)
   const efficiencyChartData = useMemo(() => {
-    return candidates.slice(0, 8).map((c) => ({
-      guide: c.guideName,
-      randomforest:
-        c.randomForestScore !== null ? parseFloat(c.randomForestScore.toFixed(3)) : null,
-      gbr:
-        c.xgboostScore !== null ? parseFloat(c.xgboostScore.toFixed(3)) : null,
-      lightgbm:
-        c.lightgbmScore !== null ? parseFloat(c.lightgbmScore.toFixed(3)) : null,
-      heuristic:
-        c.ensembleScore !== null ? parseFloat(c.ensembleScore.toFixed(3)) : null,
-    }));
+    return buildEfficiencyChartData(candidates, calculateGrnaHeuristicScore);
   }, [candidates]);
 
   // Scatter Data Derived from Real GC% and Efficiency Scores
@@ -184,48 +180,17 @@ export default function Dashboard() {
       });
   }, [candidates]);
 
-  // Feature Attribution Data (Empirical sequence features; TreeExplainer SHAP is not computed in this deployment)
-  const isGenuineShap = false;
-  const shapDisplayData = useMemo(() => {
-    if (shapQuery.data && shapQuery.data.length > 0) {
-      return shapQuery.data.map((s) => ({
-        feature: s.featureName,
-        value: s.avgShapValue,
-        isPositive: s.avgShapValue >= 0,
-      }));
-    }
-
-    if (!topCandidate) return [];
-
-    return [
-      {
-        feature: "gc_balance (40-60%)",
-        value:
-          topCandidate.gcContent >= 0.4 && topCandidate.gcContent <= 0.6 ? 0.142 : -0.12,
-        isPositive: topCandidate.gcContent >= 0.4 && topCandidate.gcContent <= 0.6,
-      },
-      {
-        feature: "position_20_guanine",
-        value: topCandidate.guideSequence[19] === "G" ? 0.087 : -0.04,
-        isPositive: topCandidate.guideSequence[19] === "G",
-      },
-      {
-        feature: "seed_dinucleotide_stability",
-        value: topCandidate.dinucleotideGG ? 0.053 : 0.015,
-        isPositive: true,
-      },
-      {
-        feature: "homopolymer_run_penalty",
-        value: (topCandidate.homopolymerRunMax || 0) >= 4 ? -0.031 : 0.02,
-        isPositive: (topCandidate.homopolymerRunMax || 0) < 4,
-      },
-      {
-        feature: "poly_T_termination_risk",
-        value: topCandidate.guideSequence.includes("TTTT") ? -0.048 : 0.01,
-        isPositive: !topCandidate.guideSequence.includes("TTTT"),
-      },
-    ];
-  }, [shapQuery.data, topCandidate]);
+  // Feature Attribution Data (Uses persisted TreeSHAP LGB+GBR subset or labeled Heuristic Rules)
+  const shapDisplay = useMemo(
+    () => buildShapAttributionDisplay(shapQuery.data as any, topCandidate),
+    [shapQuery.data, topCandidate]
+  );
+  const offTargetNotice = useMemo(
+    () => buildOffTargetNoticeContext(project),
+    [project]
+  );
+  const isGenuineShap = shapDisplay.isGenuineTreeShap;
+  const shapDisplayData = shapDisplay.rows;
 
   const handleRefresh = () => {
     projectQuery.refetch();
@@ -239,7 +204,7 @@ export default function Dashboard() {
     try {
       const formatted = candidates.map((c, i) => {
         const effScore = c.ensembleScore ?? (c.randomForestScore !== null && c.randomForestScore !== undefined ? c.randomForestScore : null);
-        const heur = calculateGrnaHeuristicScore(c.guideSequence);
+        const heur = (c as any).heuristicScore ?? calculateGrnaHeuristicScore(c.guideSequence);
         return {
           rank: c.finalRank || i + 1,
           id: c.guideName,
@@ -258,18 +223,29 @@ export default function Dashboard() {
       });
 
       const seqLen = project?.targetSequence?.length;
-      const coordStr = seqLen ? `Locus 1..${seqLen} bp` : undefined;
+      const topChr = candidates[0]?.chromosome;
+      const coordStr = topChr
+        ? `${topChr} (${project?.genome || "Reference"} Verified Exon Coordinates)`
+        : project?.targetGene
+        ? `Sequence-Relative 1..${seqLen || "N"} bp (Genomic Coordinates Unverified)`
+        : seqLen
+        ? `Locus 1..${seqLen} bp (Custom Sequence)`
+        : undefined;
 
       generateTargetXPdfReport({
-        reportTitle: `TargetX Command Dashboard Analytics — Project #${activeProjectId}`,
+        reportTitle: reportQuery.data?.reportTitle || `TargetX Command Dashboard Analytics — Project #${activeProjectId}`,
         targetGene: project?.targetGene || (project?.inputMode === "sequence" ? "Custom Sequence (No designated locus)" : project?.name || undefined),
         organism: project?.organism || "Homo sapiens",
         genome: project?.genome || "hg38",
         coordinates: coordStr,
+        chromosome: topChr || undefined,
         pamType: project?.pamType ? `SpCas9 (5'-${project.pamType}-3')` : "SpCas9 (5'-NGG-3')",
         goal: project?.inputText || project?.description || undefined,
         executiveSummary: reportQuery.data?.executiveSummary || undefined,
         recommendations: reportQuery.data?.recommendations || undefined,
+        reportResults: (reportQuery.data?.results as Record<string, any> | null) || null,
+        shapSummary: (shapQuery.data as any[]) || [],
+        genomicCoordinatesVerified: Boolean(topChr),
         candidates: formatted.slice(0, 10),
       });
       toast.success("TargetX CRISPR Research PDF Report downloaded!");
@@ -400,14 +376,14 @@ export default function Dashboard() {
 
               <div className="py-2 sm:px-6">
                 <span className="font-sans text-xs font-medium text-zinc-500 block mb-1">
-                  Top Cleavage Efficiency (RF)
+                  Top Azimuth Surrogate (Ensemble)
                 </span>
                 <span className="font-mono text-3xl font-semibold text-zinc-950 tracking-tight block">
                   {topEfficiencyScore !== null ? topEfficiencyScore.toFixed(3) : "N/A"}
                 </span>
                 <span className="font-sans text-xs text-zinc-500 mt-1 block">
                   {scoredCandidates.length > 0
-                    ? "RandomForest ML Regressor"
+                    ? "50% LGB · 35% GBR · 15% RF (In-Silico)"
                     : "Incomplete 30-mer context"}
                 </span>
               </div>
@@ -426,13 +402,13 @@ export default function Dashboard() {
 
               <div className="py-2 sm:px-6 last:pr-0">
                 <span className="font-sans text-xs font-medium text-zinc-500 block mb-1">
-                  Mean Sequence Quality
+                  Mean Azimuth Surrogate (×100)
                 </span>
                 <span className="font-mono text-3xl font-semibold text-zinc-950 tracking-tight block">
                   {avgQualityScore !== "N/A" ? `${avgQualityScore}` : "N/A"}
                 </span>
                 <span className="font-sans text-xs text-zinc-500 mt-1 block">
-                  Deterministic Heuristic (/100)
+                  In-Silico Surrogate Scale (0–100)
                 </span>
               </div>
             </div>
@@ -542,7 +518,7 @@ export default function Dashboard() {
                           Candidate Evaluation Table
                         </h3>
                         <p className="font-sans text-xs text-zinc-500 mt-0.5">
-                          Ranked by physical sequence quality, homopolymer filtering, and Weighted Ensemble surrogate model (50% LGB / 35% GBR / 15% RF).
+                          {DASHBOARD_RANKING_DESCRIPTION}
                         </p>
                       </div>
                       <span className="font-mono text-xs text-zinc-500">
@@ -553,10 +529,10 @@ export default function Dashboard() {
                     {/* DeepSpCas9 v2 Research Track Disclaimer Banner */}
                     <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-indigo-50/60 border border-indigo-200/60 text-[11px] font-sans text-indigo-900 mb-4">
                       <span className="font-semibold uppercase tracking-wider text-[10px] bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded">
-                        Research Track
+                        In-Silico Surrogates
                       </span>
                       <span>
-                        <strong>DeepSpCas9-inspired CNN v2 — Predicted HEK293T Indel Frequency (%):</strong> Validated on Kim et al. (2019) test partition (r = 0.7861). Unweighted research benchmark; does not alter production ensemble weights (50% LGB / 35% GBR / 15% RF) or candidate ranking.
+                        <strong>Azimuth Ensemble (0–1) &amp; DeepSpCas9 v2 (HEK293T 0–100):</strong> Models trained on mammalian cell datasets (Doench et al., 2016; Kim et al., 2019). Scores are computational in-silico surrogates—not experimentally validated rice editing percentages.
                       </span>
                     </div>
 
@@ -568,11 +544,12 @@ export default function Dashboard() {
                             <th className="py-3 px-3.5 font-semibold">Rank</th>
                             <th className="py-3 px-3 font-semibold">ID</th>
                             <th className="py-3 px-3 font-semibold">Protospacer (20-nt + PAM)</th>
+                            <th className="py-3 px-3 font-semibold">Genomic Location</th>
                             <th className="py-3 px-3 font-semibold">GC %</th>
-                            <th className="py-3 px-3 font-semibold">Ensemble Score</th>
-                            <th className="py-3 px-3 font-semibold text-indigo-700">DeepSpCas9 v2 (Indel %)</th>
+                            <th className="py-3 px-3 font-semibold">Heuristic (0–100)</th>
+                            <th className="py-3 px-3 font-semibold">Azimuth Surrogate (Ens)</th>
+                            <th className="py-3 px-3 font-semibold text-indigo-700">DeepSpCas9 (HEK293T Surr.)</th>
                             <th className="py-3 px-3 font-semibold">Off-Target</th>
-                            <th className="py-3 px-3.5 font-semibold text-right">Quality</th>
                           </tr>
                         </thead>
 
@@ -584,10 +561,17 @@ export default function Dashboard() {
                             const hasRf = c.randomForestScore !== null && c.randomForestScore !== undefined;
                             const displayScore = hasEnsemble ? c.ensembleScore! : hasRf ? c.randomForestScore! : null;
                             const scoreTooltip = hasEnsemble
-                              ? `Weighted Ensemble: ${c.ensembleScore!.toFixed(3)}\n• LightGBM (50%): ${c.lightgbmScore !== null && c.lightgbmScore !== undefined ? c.lightgbmScore.toFixed(3) : "N/A"}\n• GBR (35%): ${c.xgboostScore !== null && c.xgboostScore !== undefined ? c.xgboostScore.toFixed(3) : "N/A"}\n• Opt RF (15%): ${c.randomForestScore !== null && c.randomForestScore !== undefined ? c.randomForestScore.toFixed(3) : "N/A"}`
+                              ? `Azimuth Weighted Ensemble: ${c.ensembleScore!.toFixed(6)}\n• LightGBM (50%): ${c.lightgbmScore !== null && c.lightgbmScore !== undefined ? c.lightgbmScore.toFixed(6) : "N/A"}\n• GBR (35%): ${c.xgboostScore !== null && c.xgboostScore !== undefined ? c.xgboostScore.toFixed(6) : "N/A"}\n• RF (15%): ${c.randomForestScore !== null && c.randomForestScore !== undefined ? c.randomForestScore.toFixed(6) : "N/A"}`
                               : hasRf
-                              ? `Optimized RF (Single-Model): ${c.randomForestScore!.toFixed(3)} (Ensemble unavailable)`
+                              ? `Optimized RF (Single-Model): ${c.randomForestScore!.toFixed(6)} (Ensemble unavailable)`
                               : "30-mer context required for ML inference";
+                            const genomicCoordLabel =
+                              c.chromosome && c.startPosition && c.endPosition
+                                ? `${c.chromosome}:${c.startPosition}-${c.endPosition} (${c.strand || "+"})`
+                                : c.startPosition && c.endPosition
+                                ? `Seq ${c.startPosition}-${c.endPosition} (${c.strand || "+"}) [Unverified]`
+                                : "Unverified";
+                            const heurVal = (c as any).heuristicScore ?? calculateGrnaHeuristicScore(c.guideSequence);
 
                             return (
                               <tr key={c.id} className="hover:bg-zinc-50/80 transition-colors">
@@ -603,8 +587,14 @@ export default function Dashboard() {
                                     {pam}
                                   </span>
                                 </td>
+                                <td className="py-3.5 px-3 font-mono text-[11px] text-zinc-700 whitespace-nowrap">
+                                  {genomicCoordLabel}
+                                </td>
                                 <td className="py-3.5 px-3 font-mono text-zinc-600">
                                   {Math.round((c.gcContent || 0) * 100)}%
+                                </td>
+                                <td className="py-3.5 px-3 font-mono text-xs font-medium text-zinc-700">
+                                  {heurVal}/100
                                 </td>
                                 <td className="py-3.5 px-3" title={scoreTooltip}>
                                   {displayScore !== null ? (
@@ -622,8 +612,8 @@ export default function Dashboard() {
                                       </div>
                                       <span className="text-[10px] font-mono text-zinc-400 block mt-0.5">
                                         {hasEnsemble
-                                          ? `LGB: ${c.lightgbmScore !== null && c.lightgbmScore !== undefined ? c.lightgbmScore.toFixed(2) : "—"} · GBR: ${c.xgboostScore !== null && c.xgboostScore !== undefined ? c.xgboostScore.toFixed(2) : "—"} · RF: ${c.randomForestScore !== null && c.randomForestScore !== undefined ? c.randomForestScore.toFixed(2) : "—"}`
-                                          : `Single-Model RF: ${displayScore.toFixed(2)}`}
+                                          ? `LGB: ${c.lightgbmScore !== null && c.lightgbmScore !== undefined ? c.lightgbmScore.toFixed(3) : "—"} · GBR: ${c.xgboostScore !== null && c.xgboostScore !== undefined ? c.xgboostScore.toFixed(3) : "—"} · RF: ${c.randomForestScore !== null && c.randomForestScore !== undefined ? c.randomForestScore.toFixed(3) : "—"}`
+                                          : `Single-Model RF: ${displayScore.toFixed(3)}`}
                                       </span>
                                     </div>
                                   ) : (
@@ -637,9 +627,9 @@ export default function Dashboard() {
                                 </td>
                                 <td className="py-3.5 px-3">
                                   {c.deepSpCas9Score !== null && c.deepSpCas9Score !== undefined ? (
-                                    <div title="DeepSpCas9-inspired CNN v2 — Predicted HEK293T Indel Frequency (%) [Research Benchmark, Kim et al. 2019]">
+                                    <div title="DeepSpCas9 v2 — HEK293T-trained in-silico surrogate score (0-100 scale, Kim et al. 2019; unvalidated in rice)">
                                       <span className="font-mono text-xs font-semibold text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200/70">
-                                        {c.deepSpCas9Score.toFixed(1)}%
+                                        {c.deepSpCas9Score.toFixed(1)}
                                       </span>
                                     </div>
                                   ) : (
@@ -663,9 +653,6 @@ export default function Dashboard() {
                                   >
                                     {(c.offTargetRisk || "unassessed").toUpperCase()}
                                   </span>
-                                </td>
-                                <td className="py-3.5 px-3.5 font-mono font-semibold text-zinc-950 text-right">
-                                  {displayScore !== null ? (displayScore * 100).toFixed(1) : "N/A"}
                                 </td>
                               </tr>
                             );
@@ -712,10 +699,10 @@ export default function Dashboard() {
                     </div>
 
                     <div className="pt-4 border-t border-zinc-200/60 flex items-center justify-between text-xs font-sans text-zinc-600">
-                      <span>Composite Quality:</span>
+                      <span>Azimuth Surrogate (Ens):</span>
                       <strong className="text-zinc-950 font-mono">
                         {topCandidate && (topCandidate.ensembleScore !== null || topCandidate.randomForestScore !== null)
-                          ? `${(((topCandidate.ensembleScore ?? topCandidate.randomForestScore)!) * 100).toFixed(1)} / 100`
+                          ? `${((topCandidate.ensembleScore ?? topCandidate.randomForestScore)!).toFixed(3)} / 1.000`
                           : topCandidate
                           ? "N/A (Context Incomplete)"
                           : "N/A"}
@@ -723,6 +710,31 @@ export default function Dashboard() {
                     </div>
                   </div>
                 </div>
+
+                {/* Backend Analysis Report Summary Card */}
+                {reportQuery.data && (
+                  <div className="tx-card p-6 md:p-8 mt-6">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                      <h3 className="font-sans text-base font-semibold text-zinc-950">
+                        {reportQuery.data.reportTitle}
+                      </h3>
+                      <span className="font-mono text-[11px] text-[#0F766E]">
+                        {reportQuery.data.methodology}
+                      </span>
+                    </div>
+                    {reportQuery.data.executiveSummary && (
+                      <p className="font-sans text-xs text-zinc-700 leading-relaxed mb-3">
+                        {reportQuery.data.executiveSummary}
+                      </p>
+                    )}
+                    {reportQuery.data.recommendations && (
+                      <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/70 font-sans text-xs text-zinc-600">
+                        <strong className="text-zinc-900">Recommendations: </strong>
+                        {reportQuery.data.recommendations}
+                      </div>
+                    )}
+                  </div>
+                )}
               </TabsContent>
 
               {/* TAB 2: Cutting Efficiency (Single Teal Series + Zinc Neutrals, Thin Gridlines) */}
@@ -730,10 +742,10 @@ export default function Dashboard() {
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <div className="tx-card p-6 md:p-8">
                     <h3 className="font-sans text-base font-semibold text-zinc-950 mb-1">
-                      Model Efficiency vs Quality Heuristic (Top Guides)
+                      ML Models vs Scaled Quality Heuristic (Top Guides)
                     </h3>
                     <p className="font-sans text-xs text-zinc-500 mb-6">
-                      Comparison of trained RandomForest (Azimuth surrogate) score against empirical sequence quality.
+                      Comparison of individual Azimuth tree surrogates, Weighted Ensemble (0–1), and Quality Heuristic (scaled 0–1).
                     </p>
 
                     <div className="h-[320px] w-full">
@@ -783,9 +795,15 @@ export default function Dashboard() {
                             radius={[6, 6, 0, 0]}
                           />
                           <Bar
-                            dataKey="heuristic"
+                            dataKey="ensemble"
+                            fill="#0f172a"
+                            name="Weighted Ensemble (50% LGB / 35% GBR / 15% RF)"
+                            radius={[6, 6, 0, 0]}
+                          />
+                          <Bar
+                            dataKey="heuristicNormalized"
                             fill="#a1a1aa"
-                            name="Quality Heuristic"
+                            name="Quality Heuristic (Scaled 0-1)"
                             radius={[6, 6, 0, 0]}
                           />
                         </BarChart>
@@ -855,18 +873,14 @@ export default function Dashboard() {
                   <div className="flex items-center justify-between mb-6">
                     <div>
                       <h3 className="font-sans text-base font-semibold text-zinc-950">
-                        {isGenuineShap
-                          ? "SHAP Feature Attribution (TreeExplainer)"
-                          : "Sequence Feature Attribution (Empirical Rules)"}
+                        {shapDisplay.title}
                       </h3>
                       <p className="font-sans text-xs text-zinc-500 mt-0.5">
-                        {isGenuineShap
-                          ? "Marginal Shapley contribution of sequence features to cleavage efficiency score."
-                          : "Deterministic contribution of physical sequence properties (GC balance, terminal signals, seed nucleotides)."}
+                        {shapDisplay.subtitle}
                       </p>
                     </div>
                     <span className="font-mono text-xs text-[#0F766E] font-medium">
-                      {isGenuineShap ? "Trained TreeExplainer" : "Rule Set 2 Model Weights"}
+                      {shapDisplay.badge}
                     </span>
                   </div>
 
@@ -884,7 +898,10 @@ export default function Dashboard() {
                                 isPositive ? "bg-[#0F766E]" : "bg-zinc-400"
                               }`}
                               style={{
-                                width: `${Math.min(100, Math.abs(item.value) * 500)}%`,
+                                width: `${Math.min(
+                                  100,
+                                  Math.abs(item.value) * (isGenuineShap ? 1200 : 2.5)
+                                )}%`,
                               }}
                             />
                           </div>
@@ -900,9 +917,9 @@ export default function Dashboard() {
                     })}
                   </div>
 
-                  <p className="text-[11px] font-sans text-zinc-500 text-center mt-6">
-                    Feature contributions derived from empirical CRISPR rules and sequence feature vectors.
-                  </p>
+                  <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/70 text-[11px] font-sans text-zinc-600 mt-6">
+                    {shapDisplay.scopeDisclosure}
+                  </div>
                 </div>
               </TabsContent>
 
@@ -921,10 +938,10 @@ export default function Dashboard() {
 
                   <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200/80 mb-6">
                     <h4 className="font-sans text-xs font-semibold text-amber-900 mb-1">
-                      Alignment Notice for Isolated Input Sequences
+                      {offTargetNotice.heading}
                     </h4>
                     <p className="font-sans text-xs text-amber-800 leading-relaxed">
-                      Whole-genome off-target alignment was not performed because this project analyzed an isolated custom DNA sequence without an attached indexed reference genome (e.g. hg38 or IRGSP-1.0 Cas-OFFinder database). In accordance with strict scientific integrity standards, zero synthetic off-target sites or cleavage probabilities were fabricated.
+                      {offTargetNotice.body}
                     </p>
                   </div>
 

@@ -10,14 +10,26 @@ import {
   ChartBar,
   Info,
   Dna,
+  FileText,
 } from "@phosphor-icons/react";
 
 const navItems = [
   { path: "/", label: "Home", icon: House },
   { path: "/pipeline", label: "Pipeline", icon: GitFork },
+  { path: "/results", label: "Results", icon: FileText },
   { path: "/dashboard", label: "Dashboard", icon: ChartBar },
   { path: "/about", label: "About", icon: Info },
 ];
+
+function isNavItemActive(currentLocation: string, itemPath: string): boolean {
+  if (itemPath === "/pipeline") {
+    return currentLocation === "/pipeline" || currentLocation.startsWith("/pipeline/execution");
+  }
+  if (itemPath === "/results") {
+    return currentLocation === "/results" || currentLocation.startsWith("/results/");
+  }
+  return currentLocation === itemPath;
+}
 
 export default function Sidebar() {
   const [location] = useLocation();
@@ -39,7 +51,7 @@ export default function Sidebar() {
 
         <nav className="flex items-center gap-1">
           {navItems.map((item) => {
-            const isActive = location === item.path;
+            const isActive = isNavItemActive(location, item.path);
             const Icon = item.icon;
             return (
               <Link key={item.path} href={item.path}>
@@ -83,7 +95,7 @@ export default function Sidebar() {
         {/* Navigation */}
         <nav className="flex-1 py-6 px-4 space-y-1.5">
           {navItems.map((item) => {
-            const isActive = location === item.path;
+            const isActive = isNavItemActive(location, item.path);
             const Icon = item.icon;
             return (
               <Link key={item.path} href={item.path}>

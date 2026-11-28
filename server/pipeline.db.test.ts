@@ -2,7 +2,8 @@ import "dotenv/config";
 import { describe, expect, it, afterAll, beforeAll } from "vitest";
 import { eq } from "drizzle-orm";
 import * as db from "./db";
-import { users, projects, grnaCandidates, pipelineStages } from "../drizzle/schema";
+import { calculateGrnaFeatures } from "./pipeline/dnaProcessor";
+import { users, projects, grnaCandidates, pipelineStages, shapResults, reports } from "../drizzle/schema";
 
 describe("TargetX Phase 3 Step 5: Backend Database Integration Test", () => {
   let testOpenId: string;
@@ -34,6 +35,8 @@ describe("TargetX Phase 3 Step 5: Backend Database Integration Test", () => {
     if (dbConn) {
       // Clean up test records strictly scoped to our isolated test IDs
       if (testProjectId) {
+        await dbConn.delete(shapResults).where(eq(shapResults.projectId, testProjectId));
+        await dbConn.delete(reports).where(eq(reports.projectId, testProjectId));
         await dbConn.delete(grnaCandidates).where(eq(grnaCandidates.projectId, testProjectId));
         await dbConn.delete(pipelineStages).where(eq(pipelineStages.projectId, testProjectId));
         await dbConn.delete(projects).where(eq(projects.id, testProjectId));
@@ -205,5 +208,86 @@ describe("TargetX Phase 3 Step 5: Backend Database Integration Test", () => {
     await db.updateProjectStatus(testProjectId, "complete");
     proj = await db.getProjectById(testProjectId);
     expect(proj!.status).toBe("complete");
+  });
+
+  it("persists all 30 biological feature columns including hasPolyT, position20G, heuristicScore, and attribution metadata", async () => {
+    const seq = "GGAGGAGTTTTAGGAGGCGG";
+    const feat = calculateGrnaFeatures(seq);
+
+    const created = await db.createGrnaCandidate({
+      projectId: testProjectId,
+      guideName: "gRNA_full_features",
+      guideSequence: seq,
+      pamSequence: "TGG",
+      chromosome: null,
+      startPosition: 10,
+      endPosition: 32,
+      strand: "+",
+      gcContent: feat.gcContent,
+      features: {
+        position1A: feat.position1A,
+        position1G: feat.position1G,
+        position1T: feat.position1T,
+        position1C: feat.position1C,
+        position2A: feat.position2A,
+        position2G: feat.position2G,
+        position2T: feat.position2T,
+        position2C: feat.position2C,
+        gcContentSkew: feat.gcContentSkew,
+        firstNucleotideA: feat.firstNucleotideA,
+        firstNucleotideT: feat.firstNucleotideT,
+        firstNucleotideG: feat.firstNucleotideG,
+        firstNucleotideC: feat.firstNucleotideC,
+        dinucleotideAA: feat.dinucleotideAA,
+        dinucleotideTT: feat.dinucleotideTT,
+        dinucleotideGG: feat.dinucleotideGG,
+        dinucleotideCC: feat.dinucleotideCC,
+        dinucleotideAT: feat.dinucleotideAT,
+        dinucleotideGC: feat.dinucleotideGC,
+        trimerGC: feat.trimerGC,
+        trimerAA: feat.trimerAA,
+        trimerGG: feat.trimerGG,
+        trimerTT: feat.trimerTT,
+        selfComplementarity: feat.selfComplementarity,
+        tm: feat.tm,
+        homopolymerRunMax: feat.homopolymerRunMax,
+        pamDistance: 30,
+        hasPolyT: feat.hasPolyT ? 1 : 0,
+        position20G: feat.position20G,
+        heuristicScore: feat.heuristicScore,
+      },
+      finalRank: 3,
+      offTargetRisk: "unassessed",
+    });
+
+    const row = await db.getCandidateById(created.id, testProjectId);
+    expect(row).toBeDefined();
+    expect(row!.position1G).toBe(1);
+    expect(row!.position2G).toBe(1);
+    expect(row!.position20G).toBe(1);
+    expect(row!.hasPolyT).toBe(1);
+    expect(row!.heuristicScore).toBe(feat.heuristicScore);
+    expect(row!.dinucleotideGG).toBeGreaterThan(0);
+    expect(row!.dinucleotideTT).toBeGreaterThan(0);
+    expect(row!.trimerTT).toBeGreaterThan(0);
+    expect(row!.tm).toBeGreaterThan(30);
+    expect(row!.pamDistance).toBe(30);
+
+    await db.createShapResult({
+      candidateId: created.id,
+      projectId: testProjectId,
+      featureName: "dinucleotide_TT_polyT",
+      shapValue: -0.145,
+      featureValue: 1,
+      contribution: -0.145,
+      direction: "negative",
+      attributionType: "tree_shap",
+      modelName: "lightgbm_efficiency_v1.joblib + xgboost_efficiency_v1.joblib",
+    });
+
+    const shapList = await db.getCandidateShapResults(created.id, testProjectId);
+    expect(shapList.length).toBe(1);
+    expect(shapList[0].attributionType).toBe("tree_shap");
+    expect(shapList[0].modelName).toContain("lightgbm_efficiency_v1.joblib");
   });
 });

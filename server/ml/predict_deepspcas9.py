@@ -252,6 +252,10 @@ def main():
         valid_tensors.append(encode_30mer(seq_clean))
 
     # 6. Execute forward pass for valid candidates in batch
+    forward_pass_error = None
+    valid_scored_count = 0
+    valid_failed_count = 0
+
     if valid_tensors:
         try:
             X = torch.tensor(np.stack(valid_tensors), dtype=torch.float32)
@@ -267,14 +271,25 @@ def main():
 
             for list_idx, pred_val in zip(valid_indices, scores):
                 item_id = str(items[list_idx].get("id", f"item_{list_idx}"))
+                if not np.isfinite(pred_val):
+                    valid_failed_count += 1
+                    predictions[list_idx] = {
+                        "id": item_id,
+                        "deepSpCas9Score": None,
+                        "status": "non_finite_prediction"
+                    }
+                    continue
                 bounded_score = max(0.0, min(100.0, float(pred_val)))
+                valid_scored_count += 1
                 predictions[list_idx] = {
                     "id": item_id,
                     "deepSpCas9Score": round(bounded_score, 4),
                     "status": "ok"
                 }
         except Exception as inf_err:
-            sys.stderr.write(f"[DeepSpCas9 Runner] Inference forward pass error: {str(inf_err)}\n")
+            forward_pass_error = str(inf_err)
+            valid_failed_count = len(valid_indices)
+            sys.stderr.write(f"[DeepSpCas9 Runner] Inference forward pass error: {forward_pass_error}\n")
             sys.stderr.flush()
             for list_idx in valid_indices:
                 item_id = str(items[list_idx].get("id", f"item_{list_idx}"))
@@ -293,12 +308,25 @@ def main():
                 "status": "unprocessed"
             }
 
-    # 7. Output final result JSON to stdout
+    # 7. Determine overall execution status honestly
+    if forward_pass_error or (len(valid_indices) > 0 and valid_scored_count == 0):
+        overall_status = "error"
+        error_msg = forward_pass_error or "All valid 30-mer predictions failed in DeepSpCas9 forward pass."
+    elif valid_failed_count > 0 and valid_scored_count > 0:
+        overall_status = "partial"
+        error_msg = f"{valid_failed_count} valid 30-mer candidate(s) failed DeepSpCas9 scoring."
+    else:
+        overall_status = "success"
+        error_msg = None
+
+    # 8. Output final result JSON to stdout
     result = {
-        "status": "success",
+        "status": overall_status,
         "model": "deepspcas9_cnn_v2.pt",
         "predictions": predictions
     }
+    if error_msg:
+        result["error"] = error_msg
 
     sys.stdout.write(json.dumps(result))
     sys.stdout.flush()

@@ -261,6 +261,27 @@ export async function updateProjectStatus(projectId: number, status: "draft" | "
   await db.update(projects).set({ status, updatedAt: new Date() }).where(eq(projects.id, projectId));
 }
 
+export async function updateProjectMetadata(
+  projectId: number,
+  update: {
+    targetGene?: string;
+    organism?: string;
+    genome?: string;
+    targetSequence?: string;
+    description?: string;
+  }
+) {
+  const db = await getDb();
+  if (!db) return;
+  const setValues: Record<string, unknown> = { updatedAt: new Date() };
+  if (update.targetGene !== undefined) setValues.targetGene = update.targetGene.slice(0, 64);
+  if (update.organism !== undefined) setValues.organism = update.organism.slice(0, 128);
+  if (update.genome !== undefined) setValues.genome = update.genome.slice(0, 64);
+  if (update.targetSequence !== undefined) setValues.targetSequence = update.targetSequence;
+  if (update.description !== undefined) setValues.description = update.description;
+  await db.update(projects).set(setValues).where(eq(projects.id, projectId));
+}
+
 export async function deleteProject(projectId: number, userId: number) {
   const db = await getDb();
   if (!db) {
@@ -295,7 +316,7 @@ export async function createPipelineStage(input: {
       inputSummary: input.inputSummary || null,
       outputSummary: input.outputSummary || null,
       outputData: input.outputData || null,
-      startedAt: new Date(),
+      startedAt: null,
     })
     .$returningId();
 
@@ -303,10 +324,11 @@ export async function createPipelineStage(input: {
 }
 
 export async function updatePipelineStage(stageId: number, update: {
-  status?: "pending" | "running" | "complete" | "error";
+  status?: "pending" | "running" | "complete" | "partial" | "error";
   outputSummary?: string;
   outputData?: Record<string, unknown>;
-  completedAt?: Date;
+  startedAt?: Date | null;
+  completedAt?: Date | null;
   error?: string;
 }) {
   const db = await getDb();
@@ -316,6 +338,7 @@ export async function updatePipelineStage(stageId: number, update: {
   if (update.status !== undefined) setValues.status = update.status;
   if (update.outputSummary !== undefined) setValues.outputSummary = update.outputSummary;
   if (update.outputData !== undefined) setValues.outputData = update.outputData;
+  if (update.startedAt !== undefined) setValues.startedAt = update.startedAt;
   if (update.completedAt !== undefined) setValues.completedAt = update.completedAt;
   if (update.error !== undefined) setValues.error = update.error;
 
@@ -347,12 +370,57 @@ export async function getPipelineStageById(stageId: number) {
    gRNA CANDIDATE QUERIES
    ────────────────────────────────────────────────────────────────────────────── */
 
+const ALLOWED_CANDIDATE_FEATURE_KEYS = [
+  "position1A",
+  "position1G",
+  "position1T",
+  "position1C",
+  "position2A",
+  "position2G",
+  "position2T",
+  "position2C",
+  "gcContentSkew",
+  "firstNucleotideA",
+  "firstNucleotideT",
+  "firstNucleotideG",
+  "firstNucleotideC",
+  "dinucleotideAA",
+  "dinucleotideTT",
+  "dinucleotideGG",
+  "dinucleotideCC",
+  "dinucleotideAT",
+  "dinucleotideGC",
+  "trimerGC",
+  "trimerAA",
+  "trimerGG",
+  "trimerTT",
+  "selfComplementarity",
+  "tm",
+  "homopolymerRunMax",
+  "pamDistance",
+  "hasPolyT",
+  "position20G",
+  "heuristicScore",
+] as const;
+
+function sanitizeCandidateFeatures(features?: Record<string, number>) {
+  const mapped: Record<string, number> = {};
+  if (!features) return mapped;
+  for (const key of ALLOWED_CANDIDATE_FEATURE_KEYS) {
+    const val = features[key];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      mapped[key] = val;
+    }
+  }
+  return mapped;
+}
+
 export async function createGrnaCandidate(input: {
   projectId: number;
   guideName: string;
   guideSequence: string;
   pamSequence?: string;
-  chromosome?: string;
+  chromosome?: string | null;
   startPosition?: number;
   endPosition?: number;
   strand?: string;
@@ -386,7 +454,7 @@ export async function createGrnaCandidate(input: {
       endPosition: input.endPosition || null,
       strand: input.strand || "+",
       gcContent: input.gcContent,
-      ...(input.features || {}),
+      ...sanitizeCandidateFeatures(input.features),
       xgboostScore: input.scores?.xgboostScore ?? null,
       lightgbmScore: input.scores?.lightgbmScore ?? null,
       randomForestScore: input.scores?.randomForestScore ?? null,
@@ -401,6 +469,63 @@ export async function createGrnaCandidate(input: {
     .$returningId();
 
   return { id: newCandidate.id };
+}
+
+export async function createGrnaCandidatesBatch(
+  items: Array<{
+    projectId: number;
+    guideName: string;
+    guideSequence: string;
+    pamSequence?: string;
+    chromosome?: string | null;
+    startPosition?: number;
+    endPosition?: number;
+    strand?: string;
+    gcContent: number;
+    features?: Record<string, number>;
+    scores?: {
+      xgboostScore?: number | null;
+      lightgbmScore?: number | null;
+      randomForestScore?: number | null;
+      ensembleScore?: number | null;
+      deepSpCas9Score?: number | null;
+    };
+    finalRank?: number;
+    confidence?: "high" | "medium" | "low";
+    totalOfftargetSites?: number;
+    offTargetRisk?: "low" | "medium" | "high" | "unassessed";
+    seedMismatchCount?: number;
+  }>
+): Promise<number[]> {
+  if (items.length === 0) return [];
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+
+  const rows = items.map((input) => ({
+    projectId: input.projectId,
+    guideName: input.guideName,
+    guideSequence: input.guideSequence,
+    pamSequence: input.pamSequence || "NGG",
+    chromosome: input.chromosome || null,
+    startPosition: input.startPosition || null,
+    endPosition: input.endPosition || null,
+    strand: input.strand || "+",
+    gcContent: input.gcContent,
+    ...sanitizeCandidateFeatures(input.features),
+    xgboostScore: input.scores?.xgboostScore ?? null,
+    lightgbmScore: input.scores?.lightgbmScore ?? null,
+    randomForestScore: input.scores?.randomForestScore ?? null,
+    ensembleScore: input.scores?.ensembleScore ?? null,
+    deepSpCas9Score: input.scores?.deepSpCas9Score ?? null,
+    finalRank: input.finalRank || 0,
+    confidence: input.confidence || "medium",
+    totalOfftargetSites: input.totalOfftargetSites ?? 0,
+    offTargetRisk: input.offTargetRisk || "unassessed",
+    seedMismatchCount: input.seedMismatchCount ?? 0,
+  }));
+
+  const inserted = await db.insert(grnaCandidates).values(rows).$returningId();
+  return inserted.map((r) => r.id);
 }
 
 export async function getProjectCandidates(projectId: number, options?: {
@@ -434,7 +559,7 @@ export async function getProjectCandidates(projectId: number, options?: {
     .from(grnaCandidates)
     .where(and(...conditions))
     .orderBy(orderByClause)
-    .limit(options?.limit ?? 100)
+    .limit(options?.limit ?? 1000)
     .offset(options?.offset ?? 0);
 }
 
@@ -556,6 +681,8 @@ export async function createShapResult(input: {
   featureValue?: number;
   contribution?: number;
   direction?: "positive" | "negative";
+  attributionType?: "tree_shap" | "heuristic";
+  modelName?: string | null;
 }) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
@@ -570,10 +697,45 @@ export async function createShapResult(input: {
       featureValue: input.featureValue ?? 0,
       contribution: input.contribution ?? 0,
       direction: input.direction || "positive",
+      attributionType: input.attributionType || "heuristic",
+      modelName: input.modelName || null,
     })
     .$returningId();
 
   return { id: newResult.id };
+}
+
+export async function createShapResultsBatch(
+  items: Array<{
+    candidateId: number;
+    projectId: number;
+    featureName: string;
+    shapValue: number;
+    featureValue?: number;
+    contribution?: number;
+    direction?: "positive" | "negative";
+    attributionType?: "tree_shap" | "heuristic";
+    modelName?: string | null;
+  }>
+): Promise<number[]> {
+  if (items.length === 0) return [];
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+
+  const rows = items.map((input) => ({
+    candidateId: input.candidateId,
+    projectId: input.projectId,
+    featureName: input.featureName,
+    shapValue: input.shapValue,
+    featureValue: input.featureValue ?? 0,
+    contribution: input.contribution ?? 0,
+    direction: input.direction || "positive",
+    attributionType: input.attributionType || "heuristic",
+    modelName: input.modelName || null,
+  }));
+
+  const inserted = await db.insert(shapResults).values(rows).$returningId();
+  return inserted.map((r) => r.id);
 }
 
 export async function getCandidateShapResults(candidateId: number, projectId: number) {
@@ -594,11 +756,14 @@ export async function getProjectShapSummary(projectId: number) {
       featureName: shapResults.featureName,
       avgShapValue: sql<number>`AVG(${shapResults.shapValue})`,
       avgFeatureValue: sql<number>`AVG(${shapResults.featureValue})`,
+      attributionType: sql<string>`MAX(${shapResults.attributionType})`,
+      modelName: sql<string | null>`MAX(${shapResults.modelName})`,
+      candidateCount: sql<number>`COUNT(DISTINCT ${shapResults.candidateId})`,
     })
     .from(shapResults)
     .where(eq(shapResults.projectId, projectId))
     .groupBy(shapResults.featureName)
-    .orderBy(desc(sql<number>`AVG(${shapResults.shapValue})`));
+    .orderBy(desc(sql<number>`AVG(ABS(${shapResults.shapValue}))`));
 }
 
 /* ──────────────────────────────────────────────────────────────────────────────

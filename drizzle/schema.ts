@@ -1,4 +1,4 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar, double, json } from "drizzle-orm/mysql-core";
+import { bigint, int, mysqlEnum, mysqlTable, text, timestamp, varchar, double, json } from "drizzle-orm/mysql-core";
 
 /* ──────────────────────────────────────────────────────────────────────────────
    Core user table backing auth flow.
@@ -67,7 +67,7 @@ export const pipelineStages = mysqlTable("pipelineStages", {
     "ranking",
     "report",
   ]).notNull(),
-  status: mysqlEnum("status", ["pending", "running", "complete", "error"]).default("pending").notNull(),
+  status: mysqlEnum("status", ["pending", "running", "complete", "partial", "error"]).default("pending").notNull(),
   stageOrder: int("stageOrder").notNull(),
   inputSummary: text("inputSummary"),
   outputSummary: text("outputSummary"),
@@ -125,6 +125,9 @@ export const grnaCandidates = mysqlTable("grnaCandidates", {
   tm: double("tm").default(0),
   homopolymerRunMax: int("homopolymerRunMax").default(0),
   pamDistance: int("pamDistance").default(0),
+  hasPolyT: int("hasPolyT").default(0),
+  position20G: int("position20G").default(0),
+  heuristicScore: double("heuristicScore"),
 
   /* ── Prediction Scores ── */
   xgboostScore: double("xgboostScore").default(0),
@@ -139,6 +142,20 @@ export const grnaCandidates = mysqlTable("grnaCandidates", {
   totalOfftargetSites: int("totalOfftargetSites").default(0),
   offTargetRisk: mysqlEnum("offTargetRisk", ["low", "medium", "high", "unassessed"]).default("unassessed"),
   seedMismatchCount: int("seedMismatchCount").default(0),
+  offTargetStatus: mysqlEnum("offTargetStatus", [
+    "PENDING",
+    "RUNNING",
+    "ASSESSED_WITH_HITS",
+    "ASSESSED_ZERO_HITS",
+    "UNASSESSED",
+    "PARTIAL",
+    "FAILED",
+  ]),
+  detectedOfftargetSites: int("detectedOfftargetSites"),
+  maxCfdScore: double("maxCfdScore"),
+  aggregateMitScore: double("aggregateMitScore"),
+  searchMismatchThreshold: int("searchMismatchThreshold"),
+  offTargetAssessmentId: int("offTargetAssessmentId"),
 
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
@@ -152,16 +169,27 @@ export type InsertGrnaCandidate = typeof grnaCandidates.$inferInsert;
  */
 export const offTargetSites = mysqlTable("offTargetSites", {
   id: int("id").autoincrement().primaryKey(),
+  assessmentId: int("assessmentId"),
   candidateId: int("candidateId").notNull(),
   projectId: int("projectId").notNull(),
-  chromosome: varchar("chromosome", { length: 8 }).notNull(),
+  chromosome: varchar("chromosome", { length: 32 }).notNull(),
   position: int("position").notNull(),
+  endPosition: int("endPosition"),
   strand: varchar("strand", { length: 1 }).default("+"),
   mismatchCount: int("mismatchCount").notNull(),
   mismatchPositions: json("mismatchPositions"),
   pamSequence: varchar("pamSequence", { length: 3 }),
+  matchedSequence: varchar("matchedSequence", { length: 32 }),
+  guideTargetAlignment: varchar("guideTargetAlignment", { length: 32 }),
+  isOnTarget: int("isOnTarget").default(0),
+  cfdScore: double("cfdScore"),
+  mitHitScore: double("mitHitScore"),
   cleavageProbability: double("cleavageProbability").default(0),
   severity: mysqlEnum("severity", ["safe", "caution", "risk", "critical"]).default("safe"),
+  referenceAssembly: varchar("referenceAssembly", { length: 64 }),
+  alignmentEngine: varchar("alignmentEngine", { length: 64 }),
+  nearbyGeneId: varchar("nearbyGeneId", { length: 64 }),
+  nearbyGeneSymbol: varchar("nearbyGeneSymbol", { length: 128 }),
   genomicContext: varchar("genomicContext", { length: 128 }),
   isInCodingRegion: int("isInCodingRegion").default(0),
 });
@@ -182,6 +210,8 @@ export const shapResults = mysqlTable("shapResults", {
   featureValue: double("featureValue").default(0),
   contribution: double("contribution").default(0),
   direction: mysqlEnum("direction", ["positive", "negative"]).default("positive"),
+  attributionType: mysqlEnum("attributionType", ["tree_shap", "heuristic"]).default("heuristic").notNull(),
+  modelName: varchar("modelName", { length: 128 }),
 });
 
 export type ShapResult = typeof shapResults.$inferSelect;

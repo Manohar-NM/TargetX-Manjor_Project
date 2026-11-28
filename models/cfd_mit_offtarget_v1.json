@@ -1,8 +1,10 @@
 {
-  "model_cfd": "CFD Cutting Frequency Determination Matrix (Calibrated on GUIDE-seq)",
-  "model_mit": "MIT Position-Weighted Mismatch Penalty Algorithm (Calibrated on GUIDE-seq)",
+  "model_cfd": "CFD Cutting Frequency Determination Matrix (Doench et al. 2016; scored deterministically via server/pipeline/offtargetScorer.ts)",
+  "model_mit": "MIT Position-Weighted Mismatch Penalty Algorithm (Hsu et al. 2013; scored deterministically via server/pipeline/offtargetScorer.ts)",
   "datasets_paired": [
-    "GUIDE-seq (Tsai 2015)"
+    "GUIDE-seq (Tsai 2015)",
+    "Doench et al. 2016 CFD Table",
+    "Hsu et al. 2013 MIT Position Weights"
   ],
   "position_weights_mit": [
     0.0,
@@ -10,21 +12,22 @@
     0.014,
     0.0,
     0.0,
+    0.395,
+    0.317,
     0.0,
-    0.0,
-    0.0,
-    0.011,
-    0.018,
-    0.034,
-    0.041,
-    0.064,
-    0.068,
-    0.086,
-    0.096,
-    0.124,
-    0.184,
-    0.238,
-    0.25
+    0.389,
+    0.079,
+    0.445,
+    0.508,
+    0.613,
+    0.851,
+    0.732,
+    0.828,
+    0.615,
+    0.804,
+    0.685,
+    0.583
   ],
+  "alignment_engine": "Cas-OFFinder v2.4.1 (OpenCL GPU; mismatch-only, bulges unsupported)",
   "status": "ready"
 }

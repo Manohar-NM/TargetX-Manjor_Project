@@ -2,12 +2,26 @@ import "dotenv/config";
 import express from "express";
 import { createServer } from "http";
 import net from "net";
+import os from "os";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { registerStorageProxy } from "./storageProxy";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
+
+function getLocalNetworkIPv4(): string | null {
+  const interfaces = os.networkInterfaces();
+  for (const entries of Object.values(interfaces)) {
+    if (!entries) continue;
+    for (const entry of entries) {
+      if (entry.family === "IPv4" && !entry.internal && entry.address) {
+        return entry.address;
+      }
+    }
+  }
+  return null;
+}
 
 function isPortAvailable(port: number, host: string = "0.0.0.0"): Promise<boolean> {
   return new Promise(resolve => {
@@ -81,7 +95,17 @@ async function startServer() {
   });
 
   server.listen(port, host, () => {
-    console.log(`Server running on http://${host}:${port}/ (environment: ${process.env.NODE_ENV || "development"})`);
+    const env = process.env.NODE_ENV || "development";
+    if (env === "production") {
+      console.log(`Server listening on http://${host}:${port}/ (environment: production)`);
+    } else {
+      console.log(`TargetX development server running (bound to ${host}:${port}, environment: ${env}):`);
+      console.log(`  Local: http://localhost:${port}/`);
+      const networkIp = getLocalNetworkIPv4();
+      if (networkIp) {
+        console.log(`  Network: http://${networkIp}:${port}/`);
+      }
+    }
   });
 }
 

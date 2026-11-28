@@ -55,6 +55,31 @@ export interface GrnaFeatureVector {
   position20G: number;
   firstNucleotide: string;
   lastNucleotide: string;
+  /* ── Complete 30-column biological sequence feature vector for DB persistence ── */
+  position1A: number;
+  position1T: number;
+  position1C: number;
+  position2A: number;
+  position2G: number;
+  position2T: number;
+  position2C: number;
+  gcContentSkew: number;
+  firstNucleotideA: number;
+  firstNucleotideT: number;
+  firstNucleotideG: number;
+  firstNucleotideC: number;
+  dinucleotideAA: number;
+  dinucleotideTT: number;
+  dinucleotideGG: number;
+  dinucleotideCC: number;
+  dinucleotideAT: number;
+  dinucleotideGC: number;
+  trimerGC: number;
+  trimerAA: number;
+  trimerGG: number;
+  trimerTT: number;
+  selfComplementarity: number;
+  tm: number;
   /**
    * Deterministic sequence-quality heuristic score (0.0 - 100.0).
    * NOTE: This is a transparent rule-based heuristic based on GC balance,
@@ -98,7 +123,15 @@ export interface ProcessedGrnaCandidate extends PamSiteMatch, GrnaFeatureVector 
    * NOTE: Independent research benchmark; does NOT influence primary candidate ranking or ensemble score.
    */
   deepSpCas9Score?: number | null;
-  mlStatus: "ok" | "incomplete_context" | "inference_failed" | "unassessed";
+  mlStatus: "ok" | "partial" | "incomplete_context" | "inference_failed" | "unassessed";
+  genomicStart?: number | null;
+  genomicEnd?: number | null;
+  genomicStrand?: "+" | "-" | null;
+  genomicCoordinates?: string | null;
+  genomicCoordinatesVerified?: boolean;
+  genomicCoordinateStatus?: "verified" | "unverified";
+  genomicCoordinateReason?: string;
+  genomicAlignmentVerified?: boolean;
   [key: string]: unknown;
 }
 
@@ -297,21 +330,75 @@ export function calculateGrnaFeatures(guideSequence: string): GrnaFeatureVector 
     }
   }
 
-  // 4. Positional nucleotides
+  // 4. Positional nucleotides (5' positions 1 & 2 and PAM-adjacent position 20)
+  const position1A = guide[0] === "A" ? 1 : 0;
   const position1G = guide[0] === "G" ? 1 : 0;
+  const position1T = guide[0] === "T" ? 1 : 0;
+  const position1C = guide[0] === "C" ? 1 : 0;
+  const position2A = guide[1] === "A" ? 1 : 0;
+  const position2G = guide[1] === "G" ? 1 : 0;
+  const position2T = guide[1] === "T" ? 1 : 0;
+  const position2C = guide[1] === "C" ? 1 : 0;
   const position20G = guide[19] === "G" ? 1 : 0;
   const firstNucleotide = guide[0] || "";
   const lastNucleotide = guide[19] || "";
 
+  // GC skew: (G - C) / (G + C)
+  const gcTotal = gCount + cCount;
+  const gcContentSkew = gcTotal > 0 ? parseFloat(((gCount - cCount) / gcTotal).toFixed(4)) : 0;
+
+  // Sliding dinucleotide frequencies over len - 1 overlapping dimers
+  const countSliding = (motif: string) => {
+    let count = 0;
+    for (let i = 0; i <= len - motif.length; i++) {
+      if (guide.substring(i, i + motif.length) === motif) count++;
+    }
+    return count;
+  };
+  const dinucDenom = Math.max(1, len - 1);
+  const dinucleotideAA = parseFloat((countSliding("AA") / dinucDenom).toFixed(4));
+  const dinucleotideTT = parseFloat((countSliding("TT") / dinucDenom).toFixed(4));
+  const dinucleotideGG = parseFloat((countSliding("GG") / dinucDenom).toFixed(4));
+  const dinucleotideCC = parseFloat((countSliding("CC") / dinucDenom).toFixed(4));
+  const dinucleotideAT = parseFloat((countSliding("AT") / dinucDenom).toFixed(4));
+  const dinucleotideGC = parseFloat((countSliding("GC") / dinucDenom).toFixed(4));
+
+  // Sliding trinucleotide frequencies over len - 2 overlapping trimers
+  const trimerDenom = Math.max(1, len - 2);
+  let gcTrimerCount = 0;
+  for (let i = 0; i <= len - 3; i++) {
+    const tri = guide.substring(i, i + 3);
+    if (/^[GC]{3}$/.test(tri)) gcTrimerCount++;
+  }
+  const trimerGC = parseFloat((gcTrimerCount / trimerDenom).toFixed(4));
+  const trimerAA = parseFloat((countSliding("AAA") / trimerDenom).toFixed(4));
+  const trimerGG = parseFloat((countSliding("GGG") / trimerDenom).toFixed(4));
+  const trimerTT = parseFloat((countSliding("TTT") / trimerDenom).toFixed(4));
+
+  // Standard salt-adjusted oligonucleotide melting temperature (°C) for spacer > 13 nt
+  const tm = len > 0 ? parseFloat((64.9 + (41 * (gCount + cCount - 16.4)) / len).toFixed(2)) : 0;
+
   // 5. Basic self-complementarity / hairpin check (4-nt inverted repeats)
   let hasSelfComplementarityRisk = false;
+  let selfComplementarityCount = 0;
   if (len >= 8) {
     const prefix = guide.substring(0, 4);
     const suffix = guide.substring(len - 4);
     if (prefix === reverseComplement(suffix)) {
       hasSelfComplementarityRisk = true;
     }
+    // Count 4-mer inverted-repeat pairs between non-overlapping 5' and 3' windows
+    for (let i = 0; i <= len - 8; i++) {
+      const w5 = guide.substring(i, i + 4);
+      const rcW5 = reverseComplement(w5);
+      for (let j = i + 4; j <= len - 4; j++) {
+        if (guide.substring(j, j + 4) === rcW5) {
+          selfComplementarityCount++;
+        }
+      }
+    }
   }
+  const selfComplementarity = selfComplementarityCount > 0 ? selfComplementarityCount : hasSelfComplementarityRisk ? 1 : 0;
 
   // 6. Transparent Empirical Heuristic Suitability Score (0.0 to 100.0)
   let score = 50.0;
@@ -363,6 +450,30 @@ export function calculateGrnaFeatures(guideSequence: string): GrnaFeatureVector 
     position20G,
     firstNucleotide,
     lastNucleotide,
+    position1A,
+    position1T,
+    position1C,
+    position2A,
+    position2G,
+    position2T,
+    position2C,
+    gcContentSkew,
+    firstNucleotideA: position1A,
+    firstNucleotideT: position1T,
+    firstNucleotideG: position1G,
+    firstNucleotideC: position1C,
+    dinucleotideAA,
+    dinucleotideTT,
+    dinucleotideGG,
+    dinucleotideCC,
+    dinucleotideAT,
+    dinucleotideGC,
+    trimerGC,
+    trimerAA,
+    trimerGG,
+    trimerTT,
+    selfComplementarity,
+    tm,
     heuristicScore,
     confidence,
   };

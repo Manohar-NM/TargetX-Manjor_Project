@@ -118,7 +118,13 @@ client/public/__manus__/version.json
 # Large raw dataset archives (over 50MB) and training logs
 datasets/genomes/*.gz
 datasets/genomes/**/*.gz
+datasets/genomes/irgsp-1.0/
+datasets/genomes/**/*.fa
+datasets/genomes/**/*.fasta
+datasets/genomes/**/*.gff3
+datasets/genomes/**/*.sqlite
 datasets/**/*.zip
+tools/
 catboost_info/
 .manus-logs/
 

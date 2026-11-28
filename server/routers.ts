@@ -5,7 +5,7 @@ import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import * as db from "./db";
-import { runBackendPipeline } from "./pipeline/stageHandlers";
+import { initializeProjectPipelineStages, runBackendPipeline } from "./pipeline/stageHandlers";
 
 /* ──────────────────────────────────────────────────────────────────────────────
    TargetX tRPC Router
@@ -160,7 +160,7 @@ export const appRouter = router({
       .input(
         z.object({
           stageId: z.number(),
-          status: z.enum(["pending", "running", "complete", "error"]).optional(),
+          status: z.enum(["pending", "running", "complete", "partial", "error"]).optional(),
           outputSummary: z.string().optional(),
           outputData: z.record(z.string(), z.unknown()).optional(),
           completedAt: z.coerce.date().optional(),
@@ -194,8 +194,19 @@ export const appRouter = router({
       )
       .mutation(async ({ ctx, input }) => {
         const project = await assertProjectOwnership(input.projectId, ctx.user.id);
+        if (project.status === "running") {
+          return { success: true, projectId: input.projectId, alreadyRunning: true };
+        }
         const inputText = input.inputText || project.inputText || "Knockout target gene";
         const inputMode = input.inputMode || project.inputMode || "nlp";
+
+        // Ensure all 8 pending pipeline stages exist before returning so UI polling sees genuine backend states immediately
+        try {
+          await db.updateProjectStatus(input.projectId, "running");
+          await initializeProjectPipelineStages(input.projectId);
+        } catch (initErr) {
+          console.warn("Stage pre-initialization skipped:", initErr);
+        }
 
         // Asynchronously trigger 8-stage backend pipeline
         runBackendPipeline({
@@ -208,7 +219,7 @@ export const appRouter = router({
           pamType: project.pamType || "NGG",
         }).catch((err: unknown) => console.error("Pipeline execution error:", err));
 
-        return { success: true, projectId: input.projectId };
+        return { success: true, projectId: input.projectId, alreadyRunning: false };
       }),
   }),
 
@@ -412,6 +423,8 @@ export const appRouter = router({
           featureValue: z.number().optional(),
           contribution: z.number().optional(),
           direction: z.enum(["positive", "negative"]).optional(),
+          attributionType: z.enum(["tree_shap", "heuristic"]).optional(),
+          modelName: z.string().optional(),
         })
       )
       .mutation(async ({ ctx, input }) => {

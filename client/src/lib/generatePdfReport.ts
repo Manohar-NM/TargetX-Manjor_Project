@@ -16,6 +16,15 @@ export interface PdfCandidateRow {
   deepSpCas9Score?: number | null;
 }
 
+export interface PdfShapSummaryItem {
+  featureName: string;
+  avgShapValue: number;
+  avgFeatureValue?: number;
+  attributionType?: string | null;
+  modelName?: string | null;
+  candidateCount?: number;
+}
+
 export interface PdfReportOptions {
   reportTitle?: string;
   targetGene?: string;
@@ -29,6 +38,9 @@ export interface PdfReportOptions {
   methodology?: string;
   recommendations?: string;
   candidates?: PdfCandidateRow[];
+  reportResults?: Record<string, any> | null;
+  shapSummary?: PdfShapSummaryItem[];
+  genomicCoordinatesVerified?: boolean;
   saveToFile?: boolean;
 }
 
@@ -125,6 +137,9 @@ export function generateTargetXPdfReport(options: PdfReportOptions = {}) {
     methodology,
     recommendations,
     candidates = [],
+    reportResults = null,
+    shapSummary = [],
+    genomicCoordinatesVerified,
     saveToFile = true,
   } = options;
 
@@ -197,11 +212,16 @@ export function generateTargetXPdfReport(options: PdfReportOptions = {}) {
   const displayOrganism = organism && organism.trim() !== ""
     ? `${organism} (${genome})`
     : `Homo sapiens (${genome})`;
+  const isUnverifiedCoord =
+    genomicCoordinatesVerified === false ||
+    reportResults?.target?.coordinateStatus === "unverified";
   const displayCoordinates = coordinates && coordinates.trim() !== ""
     ? coordinates
-    : chromosome
-      ? `${chromosome}: Locus Scan`
-      : "Dual-Strand Target Scan";
+    : isUnverifiedCoord
+      ? "Sequence-Relative (Genomic Coordinates Unverified)"
+      : chromosome
+        ? `${chromosome}: Locus Scan`
+        : "Dual-Strand Target Scan";
 
   const col1X = 18;
   const col1Width = 86;
@@ -309,7 +329,26 @@ export function generateTargetXPdfReport(options: PdfReportOptions = {}) {
   doc.setFont("helvetica", "italic");
   doc.setFontSize(7.2);
   doc.setTextColor(zinc600[0], zinc600[1], zinc600[2]);
-  const rankingNote = "Ranking Rationale: Candidates are ranked primarily by Deterministic Sequence Quality Heuristic Suitability (0–100), with genomic coordinate tie-breaking. Multi-model ML ensemble continuous Azimuth efficiency surrogates (0.00–1.00) are reported alongside for cutting efficiency evaluation. DeepSpCas9* denotes independent research predictions of physical indel percentage (0–100%) in HEK293T context (Kim et al., 2019 test set verified, r=0.7861; unweighted research benchmark).";
+  const topMlFromResults = Array.isArray(reportResults?.topByMlEnsemble)
+    ? reportResults.topByMlEnsemble[0]
+    : null;
+  const mlStageStatusFromResults = reportResults?.scoreDistinction?.azimuthWeightedEnsemble?.status;
+  const mlFailedModelsFromResults = reportResults?.scoreDistinction?.azimuthWeightedEnsemble?.failedModels
+    ? Object.keys(reportResults.scoreDistinction.azimuthWeightedEnsemble.failedModels)
+    : [];
+  const mlComparisonSuffix =
+    topMlFromResults && candidates[0] && topMlFromResults.guideName !== candidates[0].id
+      ? ` Highest ML Ensemble candidate: ${topMlFromResults.guideName} (ens=${Number(topMlFromResults.ensembleScore).toFixed(3)}, Heuristic Rank #${topMlFromResults.finalRank}).`
+      : "";
+  const partialWarningSuffix =
+    mlStageStatusFromResults === "partial"
+      ? ` ML Stage Status: PARTIAL (failed/omitted models: ${mlFailedModelsFromResults.join(", ") || "subset"}).`
+      : "";
+
+  const rankingNote =
+    "Ranking Rationale: Candidates are ranked primarily by Deterministic Sequence Quality Heuristic Suitability (0–100), with genomic coordinate tie-breaking. Multi-model ML ensemble continuous Azimuth efficiency surrogates (0.00–1.00) are reported alongside for cutting efficiency evaluation. DeepSpCas9* denotes independent research predictions of physical indel percentage (0–100%) in HEK293T context (Kim et al., 2019 test set verified, r=0.7861; unweighted research benchmark)." +
+    mlComparisonSuffix +
+    partialWarningSuffix;
   const splitRankingNote = doc.splitTextToSize(rankingNote, pageWidth - 28);
   doc.text(splitRankingNote, 14, y);
   y += splitRankingNote.length * 3.2 + 2;
@@ -394,12 +433,23 @@ export function generateTargetXPdfReport(options: PdfReportOptions = {}) {
     y += 3.5;
   }
 
-  // 5. Empirical Feature Attribution Summary (Section 3)
-  // Transparent disclosure: Rule Set 2 linear weights, NOT SHAP, NOT causal indels
+  // 5. Feature Attribution Summary (Section 3)
+  // Uses persisted TreeSHAP (50:35 LGB+GBR subset; RF 15% excluded) or persisted heuristic rules when available
+  const hasPersistedTreeShap =
+    shapSummary.some((s) => s.attributionType === "tree_shap") ||
+    reportResults?.explainability?.attributionType === "tree_shap";
+  const hasPersistedShapRows = shapSummary.length > 0;
+
   doc.setFont("helvetica", "bold");
   doc.setFontSize(9);
   doc.setTextColor(tealAccent[0], tealAccent[1], tealAccent[2]);
-  doc.text("3. EMPIRICAL SEQUENCE FEATURE ATTRIBUTION (RULE SET 2 WEIGHTS)", 14, y);
+  if (hasPersistedTreeShap) {
+    doc.text("3. TREESHAP FEATURE ATTRIBUTION (LGB 50% + GBR 35%; RF 15% EXCLUDED)", 14, y);
+  } else if (hasPersistedShapRows) {
+    doc.text("3. EMPIRICAL SEQUENCE FEATURE ATTRIBUTION (HEURISTIC RULES — NON-SHAP)", 14, y);
+  } else {
+    doc.text("3. EMPIRICAL SEQUENCE FEATURE ATTRIBUTION (RULE SET 2 REFERENCE — NO SHAP)", 14, y);
+  }
   y += 4;
 
   doc.setFillColor(zinc50[0], zinc50[1], zinc50[2]);
@@ -410,24 +460,69 @@ export function generateTargetXPdfReport(options: PdfReportOptions = {}) {
   doc.setFont("helvetica", "bold");
   doc.setFontSize(7.6);
   doc.setTextColor(zinc950[0], zinc950[1], zinc950[2]);
-  doc.text("Top Sequence Feature Weights (Doench et al. Rule Set 2 Empirical Coefficients):", 18, y + 5);
 
-  doc.setFont("courier", "normal");
-  doc.setFontSize(7.2);
-  doc.setTextColor(tealAccent[0], tealAccent[1], tealAccent[2]);
-  doc.text("+0.142  gc_content (Optimal balance: 40% - 60%)", 18, y + 10.5);
-  doc.text("+0.087  position_1_guanine (Seed initiation preference)", 18, y + 15);
-
-  doc.setTextColor(zinc600[0], zinc600[1], zinc600[2]);
-  doc.text("-0.031  homopolymer_run (Max consecutive identical nt)", 112, y + 10.5);
-  doc.text("-0.048  poly_T_termination (Premature RNA Pol III drop)", 112, y + 15);
+  if (hasPersistedTreeShap && hasPersistedShapRows) {
+    const expCount =
+      shapSummary[0]?.candidateCount ?? reportResults?.explainability?.explainedCandidateCount;
+    const totalCount = reportResults?.explainability?.totalCandidateCount ?? candidates.length;
+    doc.text(
+      `Persisted TreeSHAP (Normalized 50:35 LGB+GBR; RF 15% Excluded${expCount ? `, ${expCount}/${totalCount} candidates` : ""}):`,
+      18,
+      y + 5
+    );
+    const top4 = shapSummary.slice(0, 4);
+    doc.setFont("courier", "normal");
+    doc.setFontSize(7.1);
+    top4.forEach((row, idx) => {
+      const signed = row.avgShapValue >= 0 ? `+${row.avgShapValue.toFixed(4)}` : row.avgShapValue.toFixed(4);
+      const colX = idx < 2 ? 18 : 112;
+      const rowY = idx % 2 === 0 ? y + 10.5 : y + 15;
+      doc.setTextColor(row.avgShapValue >= 0 ? tealAccent[0] : zinc600[0], row.avgShapValue >= 0 ? tealAccent[1] : zinc600[1], row.avgShapValue >= 0 ? tealAccent[2] : zinc600[2]);
+      doc.text(`${signed}  ${row.featureName}`.slice(0, 44), colX, rowY);
+    });
+  } else if (hasPersistedTreeShap) {
+    doc.text("TreeSHAP Attribution Scope (Persisted Report Metadata):", 18, y + 5);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.2);
+    doc.setTextColor(zinc600[0], zinc600[1], zinc600[2]);
+    const covNote =
+      reportResults?.explainability?.coverageNote ||
+      "TreeSHAP covers normalized LightGBM (50) + GBR (35) component; Random Forest (15%) is excluded.";
+    doc.text(doc.splitTextToSize(covNote, pageWidth - 36).slice(0, 2), 18, y + 10.5);
+  } else if (hasPersistedShapRows) {
+    doc.text("Persisted Heuristic Feature Weights (Non-SHAP Deterministic Scoring Rules):", 18, y + 5);
+    const top4 = shapSummary.slice(0, 4);
+    doc.setFont("courier", "normal");
+    doc.setFontSize(7.1);
+    top4.forEach((row, idx) => {
+      const signed = row.avgShapValue >= 0 ? `+${row.avgShapValue.toFixed(3)}` : row.avgShapValue.toFixed(3);
+      const colX = idx < 2 ? 18 : 112;
+      const rowY = idx % 2 === 0 ? y + 10.5 : y + 15;
+      doc.setTextColor(row.avgShapValue >= 0 ? tealAccent[0] : zinc600[0], row.avgShapValue >= 0 ? tealAccent[1] : zinc600[1], row.avgShapValue >= 0 ? tealAccent[2] : zinc600[2]);
+      doc.text(`${signed}  ${row.featureName}`.slice(0, 44), colX, rowY);
+    });
+  } else {
+    doc.text("Static Reference Feature Weights (Doench et al. Rule Set 2 — Not Candidate-Specific SHAP):", 18, y + 5);
+    doc.setFont("courier", "normal");
+    doc.setFontSize(7.2);
+    doc.setTextColor(tealAccent[0], tealAccent[1], tealAccent[2]);
+    doc.text("+0.142  gc_content (Reference weight: 40% - 60%)", 18, y + 10.5);
+    doc.text("+0.087  position_1_guanine (Reference motif weight)", 18, y + 15);
+    doc.setTextColor(zinc600[0], zinc600[1], zinc600[2]);
+    doc.text("-0.031  homopolymer_run (Reference run penalty)", 112, y + 10.5);
+    doc.text("-0.048  poly_T_termination (Reference Pol III drop)", 112, y + 15);
+  }
 
   y += 21;
 
   doc.setFont("helvetica", "italic");
   doc.setFontSize(6.8);
   doc.setTextColor(zinc600[0], zinc600[1], zinc600[2]);
-  const attrDisclosure = "Methodological Disclosure: Feature weights represent empirical linear coefficients derived from Doench et al. (2016) Rule Set 2 on Azimuth continuous knockout data. They indicate observed statistical associations between sequence motifs and cleavage readouts; they do NOT represent TreeExplainer SHAP game-theoretic values or direct causal in vivo cleavage rates.";
+  const attrDisclosure = hasPersistedTreeShap
+    ? "Methodological Disclosure: Displayed values are mean shap.TreeExplainer attributions covering ONLY the normalized LightGBM (50) + GradientBoostingRegressor (35) subset (weights 0.588 / 0.412, 85% of full ensemble). Random Forest (15% ensemble weight) is EXCLUDED, so these do NOT represent complete-ensemble or Doench et al. causal biological rates."
+    : hasPersistedShapRows
+      ? "Methodological Disclosure: Displayed records are deterministic heuristic sequence weights (non-SHAP) rather than Doench et al. Rule Set 2 ML coefficients or TreeExplainer SHAP game-theoretic values for the 3-model ensemble."
+      : "Methodological Disclosure: Static reference coefficients are derived from Doench et al. (2016) Rule Set 2 on Azimuth knockout data when candidate-specific TreeSHAP records are absent; they do NOT represent TreeExplainer SHAP game-theoretic values or direct causal in vivo cleavage rates.";
   const splitAttrDisclosure = doc.splitTextToSize(attrDisclosure, pageWidth - 28);
   doc.text(splitAttrDisclosure, 14, y);
   y += splitAttrDisclosure.length * 3.0 + 2.5;

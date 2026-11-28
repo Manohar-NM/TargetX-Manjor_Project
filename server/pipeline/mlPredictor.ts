@@ -7,16 +7,35 @@
  */
 
 import { spawn } from "child_process";
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Project root is 2 levels up from server/pipeline
-const PROJECT_ROOT = path.resolve(__dirname, "..", "..");
+// Dynamically resolve project root across development (server/pipeline) and production (dist)
+function resolveProjectRoot(): string {
+  if (process.env.PROJECT_ROOT && fs.existsSync(process.env.PROJECT_ROOT)) {
+    return process.env.PROJECT_ROOT;
+  }
+  // When running bundled from dist/index.js, root is one level up (../)
+  const candidateOneUp = path.resolve(__dirname, "..");
+  if (fs.existsSync(path.resolve(candidateOneUp, "server", "ml", "predict_rf.py"))) {
+    return candidateOneUp;
+  }
+  // When running from source at server/pipeline/mlPredictor.ts, root is two levels up (../../)
+  const candidateTwoUp = path.resolve(__dirname, "..", "..");
+  if (fs.existsSync(path.resolve(candidateTwoUp, "server", "ml", "predict_rf.py"))) {
+    return candidateTwoUp;
+  }
+  return process.cwd();
+}
+
+const PROJECT_ROOT = resolveProjectRoot();
 const PYTHON_RUNNER_PATH = path.resolve(PROJECT_ROOT, "server", "ml", "predict_rf.py");
 const DEEPSPCAS9_RUNNER_PATH = path.resolve(PROJECT_ROOT, "server", "ml", "predict_deepspcas9.py");
+const SHAP_RUNNER_PATH = path.resolve(PROJECT_ROOT, "server", "ml", "predict_shap.py");
 
 function getPythonBinary(overridePath?: string): string {
   return overridePath || process.env.PYTHON_PATH || "python";
@@ -36,14 +55,18 @@ export interface MlPredictionItem {
   status: string;
 }
 
+export type BatchInferenceStatus = "success" | "partial" | "error";
+
 export interface MlPredictionBatchResult {
   success: boolean;
+  status: BatchInferenceStatus;
   model: string;
   models?: {
     randomForest?: string;
     xgboost?: string;
     lightgbm?: string;
   };
+  failedModels?: Record<string, string>;
   scores: Map<string, number | null>; // Primary Random Forest score for backward compatibility
   xgboostScores: Map<string, number | null>;
   lightgbmScores: Map<string, number | null>;
@@ -64,6 +87,7 @@ export interface DeepSpCas9PredictionItem {
 
 export interface DeepSpCas9BatchResult {
   success: boolean;
+  status: BatchInferenceStatus;
   model: string;
   scores: Map<string, number | null>;
   details: DeepSpCas9PredictionItem[];
@@ -73,6 +97,38 @@ export interface DeepSpCas9BatchResult {
     scored: number;
     failed: number;
   };
+  error?: string;
+  inferenceTimeMs: number;
+}
+
+export interface ShapFeatureAttribution {
+  featureName: string;
+  shapValue: number;
+  featureValue: number;
+  contribution: number;
+  direction: "positive" | "negative";
+}
+
+export interface CandidateShapExplanation {
+  id: string;
+  status: string;
+  attributionType: "tree_shap" | "heuristic" | "unavailable";
+  modelUsed: string | null;
+  expectedValue: number | null;
+  shapSumPlusExpected: number | null;
+  features: ShapFeatureAttribution[];
+}
+
+export interface TreeShapBatchResult {
+  success: boolean;
+  status: BatchInferenceStatus;
+  attributionType: "tree_shap" | "unavailable";
+  modelUsed: string | null;
+  weights?: Record<string, number>;
+  failedModels?: Record<string, string>;
+  explainedCount: number;
+  totalCount: number;
+  explanations: CandidateShapExplanation[];
   error?: string;
   inferenceTimeMs: number;
 }
@@ -113,16 +169,18 @@ function createFallbackBatch(inputs: Candidate30merInput[], status: string) {
  */
 export async function predictRandomForestScores(
   inputs: Candidate30merInput[],
-  options: { timeoutMs?: number; pythonPath?: string } = {}
+  options: { timeoutMs?: number; pythonPath?: string; modelsDir?: string } = {}
 ): Promise<MlPredictionBatchResult> {
   const startTime = Date.now();
-  const timeoutMs = options.timeoutMs ?? 30000;
+  const timeoutMs = options.timeoutMs ?? 60000;
   const pythonBin = options.pythonPath || process.env.PYTHON_PATH || "python";
 
   if (!inputs || inputs.length === 0) {
     return {
       success: true,
+      status: "success",
       model: "random_forest_efficiency_v1.joblib",
+      failedModels: {},
       scores: new Map(),
       xgboostScores: new Map(),
       lightgbmScores: new Map(),
@@ -138,7 +196,12 @@ export async function predictRandomForestScores(
     let stderrBuffer = "";
     let isSettled = false;
 
-    const child = spawn(pythonBin, [PYTHON_RUNNER_PATH], {
+    const args = [PYTHON_RUNNER_PATH];
+    if (options.modelsDir) {
+      args.push("--models-dir", options.modelsDir);
+    }
+
+    const child = spawn(pythonBin, args, {
       cwd: PROJECT_ROOT,
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, PYTHONUNBUFFERED: "1" },
@@ -154,12 +217,19 @@ export async function predictRandomForestScores(
 
         resolve({
           success: false,
+          status: "error",
           model: "random_forest_efficiency_v1.joblib",
+          failedModels: {
+            randomForest: `timeout_${timeoutMs}ms`,
+            xgboost: `timeout_${timeoutMs}ms`,
+            lightgbm: `timeout_${timeoutMs}ms`,
+          },
           scores: fallback.rfMap,
           xgboostScores: fallback.xgbMap,
           lightgbmScores: fallback.lgbMap,
           ensembleScores: fallback.ensMap,
           details: fallback.details,
+          predictions: fallback.details,
           error: `Execution timed out after ${timeoutMs}ms`,
           inferenceTimeMs: duration,
         });
@@ -185,12 +255,19 @@ export async function predictRandomForestScores(
 
         resolve({
           success: false,
+          status: "error",
           model: "random_forest_efficiency_v1.joblib",
+          failedModels: {
+            randomForest: `spawn_error: ${err.message}`,
+            xgboost: `spawn_error: ${err.message}`,
+            lightgbm: `spawn_error: ${err.message}`,
+          },
           scores: fallback.rfMap,
           xgboostScores: fallback.xgbMap,
           lightgbmScores: fallback.lgbMap,
           ensembleScores: fallback.ensMap,
           details: fallback.details,
+          predictions: fallback.details,
           error: `Spawn error: ${err.message}`,
           inferenceTimeMs: duration,
         });
@@ -203,30 +280,16 @@ export async function predictRandomForestScores(
         clearTimeout(timer);
         const duration = Date.now() - startTime;
 
-        if (code !== 0) {
-          console.warn(`[ML Predictor] Python process exited with code ${code}. Stderr: ${stderrBuffer.trim()}`);
-          const fallback = createFallbackBatch(inputs, `exit_code_${code}`);
-
-          resolve({
-            success: false,
-            model: "random_forest_efficiency_v1.joblib",
-            scores: fallback.rfMap,
-            xgboostScores: fallback.xgbMap,
-            lightgbmScores: fallback.lgbMap,
-            ensembleScores: fallback.ensMap,
-            details: fallback.details,
-            error: stderrBuffer.trim() || `Process exited with code ${code}`,
-            inferenceTimeMs: duration,
-          });
-          return;
+        let parsed: any = null;
+        try {
+          if (stdoutBuffer.trim().length > 0) {
+            parsed = JSON.parse(stdoutBuffer);
+          }
+        } catch {
+          // Handled below
         }
 
-        try {
-          const parsed = JSON.parse(stdoutBuffer);
-          if (parsed.status !== "success" || !Array.isArray(parsed.predictions)) {
-            throw new Error(parsed.message || "Invalid output structure from Python runner");
-          }
-
+        if (parsed && Array.isArray(parsed.predictions)) {
           const scoreMap = new Map<string, number | null>();
           const xgbMap = new Map<string, number | null>();
           const lgbMap = new Map<string, number | null>();
@@ -234,10 +297,10 @@ export async function predictRandomForestScores(
           const details: MlPredictionItem[] = [];
 
           for (const item of parsed.predictions) {
-            const rf = item.randomForestScore ?? null;
-            const xgb = item.xgboostScore ?? null;
-            const lgb = item.lightgbmScore ?? null;
-            const ens = item.ensembleScore ?? null;
+            const rf = typeof item.randomForestScore === "number" ? item.randomForestScore : null;
+            const xgb = typeof item.xgboostScore === "number" ? item.xgboostScore : null;
+            const lgb = typeof item.lightgbmScore === "number" ? item.lightgbmScore : null;
+            const ens = typeof item.ensembleScore === "number" ? item.ensembleScore : null;
 
             scoreMap.set(item.id, rf);
             xgbMap.set(item.id, xgb);
@@ -254,35 +317,88 @@ export async function predictRandomForestScores(
             });
           }
 
+          const batchStatus: BatchInferenceStatus =
+            parsed.status === "success"
+              ? "success"
+              : parsed.status === "partial"
+                ? "partial"
+                : "error";
+          const failedModels: Record<string, string> =
+            parsed.failedModels && typeof parsed.failedModels === "object" ? parsed.failedModels : {};
+          const errorDetail =
+            parsed.message ||
+            (Object.keys(failedModels).length > 0
+              ? Object.entries(failedModels)
+                  .map(([k, v]) => `${k}: ${v}`)
+                  .join("; ")
+              : code !== 0
+                ? stderrBuffer.trim() || `Process exited with code ${code}`
+                : undefined);
+
           resolve({
-            success: true,
+            success: batchStatus === "success",
+            status: batchStatus,
             model: parsed.model || "random_forest_efficiency_v1.joblib",
             models: parsed.models,
+            failedModels,
             scores: scoreMap,
             xgboostScores: xgbMap,
             lightgbmScores: lgbMap,
             ensembleScores: ensMap,
             details,
             predictions: details,
+            error: errorDetail,
             inferenceTimeMs: duration,
           });
-        } catch (parseErr) {
-          console.warn("[ML Predictor] Failed to parse Python stdout JSON:", parseErr, stdoutBuffer);
-          const fallback = createFallbackBatch(inputs, "json_parse_error");
+          return;
+        }
+
+        if (code !== 0) {
+          console.warn(`[ML Predictor] Python process exited with code ${code}. Stderr: ${stderrBuffer.trim()}`);
+          const fallback = createFallbackBatch(inputs, `exit_code_${code}`);
 
           resolve({
             success: false,
+            status: "error",
             model: "random_forest_efficiency_v1.joblib",
+            failedModels: parsed?.failedModels || {
+              randomForest: `exit_code_${code}`,
+              xgboost: `exit_code_${code}`,
+              lightgbm: `exit_code_${code}`,
+            },
             scores: fallback.rfMap,
             xgboostScores: fallback.xgbMap,
             lightgbmScores: fallback.lgbMap,
             ensembleScores: fallback.ensMap,
             details: fallback.details,
             predictions: fallback.details,
-            error: (parseErr as Error).message,
+            error: parsed?.message || stderrBuffer.trim() || `Process exited with code ${code}`,
             inferenceTimeMs: duration,
           });
+          return;
         }
+
+        console.warn("[ML Predictor] Invalid or unparseable Python stdout JSON:", stdoutBuffer);
+        const fallback = createFallbackBatch(inputs, "json_parse_error");
+
+        resolve({
+          success: false,
+          status: "error",
+          model: "random_forest_efficiency_v1.joblib",
+          failedModels: {
+            randomForest: "invalid_json_output",
+            xgboost: "invalid_json_output",
+            lightgbm: "invalid_json_output",
+          },
+          scores: fallback.rfMap,
+          xgboostScores: fallback.xgbMap,
+          lightgbmScores: fallback.lgbMap,
+          ensembleScores: fallback.ensMap,
+          details: fallback.details,
+          predictions: fallback.details,
+          error: parsed?.message || "Invalid output structure from Python runner",
+          inferenceTimeMs: duration,
+        });
       }
     });
 
@@ -294,15 +410,22 @@ export async function predictRandomForestScores(
       if (!isSettled) {
         isSettled = true;
         clearTimeout(timer);
+        const fallback = createFallbackBatch(inputs, "write_error");
         resolve({
           success: false,
+          status: "error",
           model: "random_forest_efficiency_v1.joblib",
-          scores: new Map(),
-          xgboostScores: new Map(),
-          lightgbmScores: new Map(),
-          ensembleScores: new Map(),
-          details: [],
-          predictions: [],
+          failedModels: {
+            randomForest: (writeErr as Error).message,
+            xgboost: (writeErr as Error).message,
+            lightgbm: (writeErr as Error).message,
+          },
+          scores: fallback.rfMap,
+          xgboostScores: fallback.xgbMap,
+          lightgbmScores: fallback.lgbMap,
+          ensembleScores: fallback.ensMap,
+          details: fallback.details,
+          predictions: fallback.details,
           error: (writeErr as Error).message,
           inferenceTimeMs: Date.now() - startTime,
         });
@@ -319,12 +442,16 @@ function makeDeepSpCas9Result(
   scores: Map<string, number | null>,
   details: DeepSpCas9PredictionItem[],
   error?: string,
-  inferenceTimeMs: number = 0
+  inferenceTimeMs: number = 0,
+  status?: BatchInferenceStatus
 ): DeepSpCas9BatchResult {
   const scored = details.filter((d) => d.deepSpCas9Score !== null).length;
   const failed = details.length - scored;
+  const resolvedStatus: BatchInferenceStatus =
+    status ?? (success ? "success" : scored > 0 ? "partial" : "error");
   return {
     success,
+    status: resolvedStatus,
     model,
     scores,
     details,
@@ -371,7 +498,7 @@ export async function predictDeepSpCas9Scores(
   options: { timeoutMs?: number; pythonPath?: string; checkpointPath?: string } = {}
 ): Promise<DeepSpCas9BatchResult> {
   const startTime = Date.now();
-  const timeoutMs = options.timeoutMs ?? 30000;
+  const timeoutMs = options.timeoutMs ?? 60000;
   const pythonBin = getPythonBinary(options.pythonPath);
 
   if (!inputs || inputs.length === 0) {
@@ -477,14 +604,22 @@ export async function predictDeepSpCas9Scores(
             });
           }
 
+          const deepStatus: BatchInferenceStatus =
+            parsed.status === "success"
+              ? "success"
+              : parsed.status === "partial"
+                ? "partial"
+                : "error";
+
           resolve(
             makeDeepSpCas9Result(
-              parsed.status === "success",
+              deepStatus === "success",
               parsed.model || "deepspcas9_cnn_v2.pt",
               scoreMap,
               details,
               parsed.error || (code !== 0 ? stderrBuffer.trim() : undefined),
-              duration
+              duration,
+              deepStatus
             )
           );
           return;
@@ -542,6 +677,166 @@ export async function predictDeepSpCas9Scores(
             Date.now() - startTime
           )
         );
+      }
+    }
+  });
+}
+
+/**
+ * Executes genuine TreeSHAP attribution via `server/ml/predict_shap.py`
+ * using `shap.TreeExplainer` over the boosted tree models.
+ */
+export async function predictTreeShapAttributions(
+  inputs: Candidate30merInput[],
+  options: { timeoutMs?: number; pythonPath?: string; modelsDir?: string } = {}
+): Promise<TreeShapBatchResult> {
+  const startTime = Date.now();
+  const timeoutMs = options.timeoutMs ?? 60000;
+  const pythonBin = getPythonBinary(options.pythonPath);
+
+  if (!inputs || inputs.length === 0) {
+    return {
+      success: true,
+      status: "success",
+      attributionType: "tree_shap",
+      modelUsed: "lightgbm_efficiency_v1.joblib + xgboost_efficiency_v1.joblib (GBR)",
+      explainedCount: 0,
+      totalCount: 0,
+      explanations: [],
+      inferenceTimeMs: 0,
+    };
+  }
+
+  return new Promise((resolve) => {
+    let stdoutBuffer = "";
+    let stderrBuffer = "";
+    let isSettled = false;
+
+    const args = [SHAP_RUNNER_PATH];
+    if (options.modelsDir) {
+      args.push("--models-dir", options.modelsDir);
+    }
+
+    const child = spawn(pythonBin, args, {
+      cwd: PROJECT_ROOT,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, PYTHONUNBUFFERED: "1" },
+    });
+
+    const timer = setTimeout(() => {
+      if (!isSettled) {
+        isSettled = true;
+        child.kill();
+        resolve({
+          success: false,
+          status: "error",
+          attributionType: "unavailable",
+          modelUsed: null,
+          explainedCount: 0,
+          totalCount: inputs.length,
+          explanations: [],
+          error: `TreeSHAP timed out after ${timeoutMs}ms`,
+          inferenceTimeMs: Date.now() - startTime,
+        });
+      }
+    }, timeoutMs);
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdoutBuffer += chunk.toString("utf8");
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrBuffer += chunk.toString("utf8");
+    });
+
+    child.on("error", (err: Error) => {
+      if (!isSettled) {
+        isSettled = true;
+        clearTimeout(timer);
+        resolve({
+          success: false,
+          status: "error",
+          attributionType: "unavailable",
+          modelUsed: null,
+          explainedCount: 0,
+          totalCount: inputs.length,
+          explanations: [],
+          error: `Spawn error: ${err.message}`,
+          inferenceTimeMs: Date.now() - startTime,
+        });
+      }
+    });
+
+    child.on("close", (code: number | null) => {
+      if (!isSettled) {
+        isSettled = true;
+        clearTimeout(timer);
+        const duration = Date.now() - startTime;
+        try {
+          const parsed = JSON.parse(stdoutBuffer);
+          if (parsed && Array.isArray(parsed.explanations) && parsed.status !== "error") {
+            const st: BatchInferenceStatus = parsed.status === "partial" ? "partial" : "success";
+            resolve({
+              success: st === "success",
+              status: st,
+              attributionType: "tree_shap",
+              modelUsed: parsed.modelUsed || null,
+              weights: parsed.weights,
+              failedModels: parsed.failedModels,
+              explainedCount: parsed.explainedCount ?? 0,
+              totalCount: parsed.totalCount ?? inputs.length,
+              explanations: parsed.explanations,
+              error: parsed.message,
+              inferenceTimeMs: duration,
+            });
+            return;
+          }
+          resolve({
+            success: false,
+            status: "error",
+            attributionType: "unavailable",
+            modelUsed: null,
+            failedModels: parsed?.failedModels,
+            explainedCount: 0,
+            totalCount: inputs.length,
+            explanations: parsed?.explanations || [],
+            error: parsed?.message || stderrBuffer.trim() || `TreeSHAP failed with exit code ${code}`,
+            inferenceTimeMs: duration,
+          });
+        } catch {
+          resolve({
+            success: false,
+            status: "error",
+            attributionType: "unavailable",
+            modelUsed: null,
+            explainedCount: 0,
+            totalCount: inputs.length,
+            explanations: [],
+            error: stderrBuffer.trim() || `TreeSHAP invalid JSON output (exit ${code})`,
+            inferenceTimeMs: duration,
+          });
+        }
+      }
+    });
+
+    try {
+      child.stdin.write(JSON.stringify(inputs));
+      child.stdin.end();
+    } catch (writeErr) {
+      if (!isSettled) {
+        isSettled = true;
+        clearTimeout(timer);
+        resolve({
+          success: false,
+          status: "error",
+          attributionType: "unavailable",
+          modelUsed: null,
+          explainedCount: 0,
+          totalCount: inputs.length,
+          explanations: [],
+          error: (writeErr as Error).message,
+          inferenceTimeMs: Date.now() - startTime,
+        });
       }
     }
   });
