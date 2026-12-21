@@ -3,6 +3,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import type { User } from "../../drizzle/schema";
+import * as db from "../db";
 
 interface LocalUserRecord {
   id: number;
@@ -102,6 +103,112 @@ export function authenticateLocalUser(input: {
   record.updatedAt = record.lastSignedIn;
   saveStore(localUsers);
   return record;
+}
+
+/**
+ * Persistent DB-backed registration so accounts survive Render deploys and
+ * restarts, with automatic fallback to local tmp store only when DB is offline.
+ */
+export async function registerLocalUserAsync(input: {
+  username: string;
+  email: string;
+  password: string;
+}): Promise<{ openId: string; name: string; email: string | null }> {
+  const dbConn = await db.getDb();
+  const cleanUsername = input.username.trim();
+  const cleanEmail = input.email.trim();
+  const openId = `local:${cleanUsername.toLowerCase()}`;
+
+  if (dbConn) {
+    const existingByUsername = await db.getLocalCredentialByIdentifier(cleanUsername);
+    if (existingByUsername) {
+      throw new Error("An account with that username already exists");
+    }
+    const existingByEmail = cleanEmail ? await db.getLocalCredentialByIdentifier(cleanEmail) : undefined;
+    if (existingByEmail) {
+      throw new Error("An account with that email already exists");
+    }
+
+    const passwordHash = hashPassword(input.password);
+    await db.upsertLocalCredential({
+      openId,
+      username: cleanUsername,
+      email: cleanEmail || null,
+      passwordHash,
+    });
+
+    // Mirror into local cache for fast offline/dev continuity
+    const now = new Date().toISOString();
+    localUsers.set(openId, {
+      id: nextLocalId++,
+      openId,
+      name: cleanUsername,
+      email: cleanEmail || null,
+      passwordHash,
+      role: "user",
+      createdAt: now,
+      updatedAt: now,
+      lastSignedIn: now,
+    });
+    saveStore(localUsers);
+
+    return { openId, name: cleanUsername, email: cleanEmail || null };
+  }
+
+  const record = registerLocalUser({
+    username: cleanUsername,
+    email: cleanEmail,
+    password: input.password,
+  });
+  return { openId: record.openId, name: record.name, email: record.email };
+}
+
+/**
+ * Persistent DB-backed authentication (by username or email) with automatic
+ * migration of any legacy tmp-file account into TiDB on successful sign-in.
+ */
+export async function authenticateLocalUserAsync(input: {
+  username: string;
+  password: string;
+}): Promise<{ openId: string; name: string; email: string | null } | null> {
+  const identifier = input.username.trim();
+  if (!identifier) return null;
+
+  const dbConn = await db.getDb();
+  if (dbConn) {
+    const cred = await db.getLocalCredentialByIdentifier(identifier);
+    if (cred) {
+      if (!verifyPassword(input.password, cred.passwordHash)) {
+        return null;
+      }
+      return {
+        openId: cred.openId,
+        name: cred.username,
+        email: cred.email ?? null,
+      };
+    }
+
+    // Legacy transition: if account still sits in tmp cache, verify and backfill into DB
+    const legacyRecord = authenticateLocalUser({ username: identifier, password: input.password });
+    if (legacyRecord) {
+      await db.upsertLocalCredential({
+        openId: legacyRecord.openId,
+        username: legacyRecord.name,
+        email: legacyRecord.email,
+        passwordHash: legacyRecord.passwordHash,
+      });
+      return {
+        openId: legacyRecord.openId,
+        name: legacyRecord.name,
+        email: legacyRecord.email,
+      };
+    }
+    return null;
+  }
+
+  const record = authenticateLocalUser({ username: identifier, password: input.password });
+  if (!record) return null;
+  return { openId: record.openId, name: record.name, email: record.email };
 }
 
 export function getLocalUserByOpenId(openId: string): User | undefined {

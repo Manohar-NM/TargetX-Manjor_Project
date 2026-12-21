@@ -1,8 +1,9 @@
-import { eq, desc, and, gte, lte, inArray, count, sql } from "drizzle-orm";
+import { eq, desc, and, or, gte, lte, inArray, count, sql } from "drizzle-orm";
 import { drizzle, MySql2Database } from "drizzle-orm/mysql2";
 import {
   InsertUser,
   users,
+  localCredentials,
   projects,
   pipelineStages,
   grnaCandidates,
@@ -220,6 +221,74 @@ export async function getUserByOpenId(openId: string) {
   if (!db) return undefined;
   const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
   return result.length > 0 ? result[0] : undefined;
+}
+
+let _localCredsTableEnsured = false;
+
+export async function ensureLocalCredentialsTable(): Promise<void> {
+  if (_localCredsTableEnsured) return;
+  await getDb();
+  if (!_pool) return;
+  await _pool.query(`
+    CREATE TABLE IF NOT EXISTS \`localCredentials\` (
+      \`id\` int AUTO_INCREMENT NOT NULL,
+      \`openId\` varchar(64) NOT NULL,
+      \`username\` varchar(128) NOT NULL,
+      \`email\` varchar(320),
+      \`passwordHash\` varchar(256) NOT NULL,
+      \`createdAt\` timestamp NOT NULL DEFAULT (now()),
+      \`updatedAt\` timestamp NOT NULL DEFAULT (now()) ON UPDATE CURRENT_TIMESTAMP,
+      CONSTRAINT \`localCredentials_id\` PRIMARY KEY(\`id\`),
+      CONSTRAINT \`localCredentials_openId_unique\` UNIQUE(\`openId\`)
+    )
+  `);
+  _localCredsTableEnsured = true;
+}
+
+export async function getLocalCredentialByIdentifier(identifier: string) {
+  const db = await getDb();
+  if (!db) return undefined;
+  await ensureLocalCredentialsTable();
+  const normalized = identifier.trim().toLowerCase();
+  const openIdCandidate = normalized.startsWith("local:") ? normalized : `local:${normalized}`;
+  const rows = await db
+    .select()
+    .from(localCredentials)
+    .where(
+      or(
+        eq(localCredentials.openId, openIdCandidate),
+        sql`LOWER(${localCredentials.username}) = ${normalized}`,
+        sql`LOWER(${localCredentials.email}) = ${normalized}`
+      )
+    )
+    .limit(1);
+  return rows.length > 0 ? rows[0] : undefined;
+}
+
+export async function upsertLocalCredential(input: {
+  openId: string;
+  username: string;
+  email: string | null;
+  passwordHash: string;
+}): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await ensureLocalCredentialsTable();
+  await db
+    .insert(localCredentials)
+    .values({
+      openId: input.openId,
+      username: input.username,
+      email: input.email,
+      passwordHash: input.passwordHash,
+    })
+    .onDuplicateKeyUpdate({
+      set: {
+        username: input.username,
+        email: input.email,
+        passwordHash: input.passwordHash,
+      },
+    });
 }
 
 /* ──────────────────────────────────────────────────────────────────────────────

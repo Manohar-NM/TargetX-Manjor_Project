@@ -27,6 +27,7 @@ export default function Login({ initialMode = "login" }: LoginProps) {
 
   const [loginUsername, setLoginUsername] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
+  const [rememberMe, setRememberMe] = useState(true);
   const [regUsername, setRegUsername] = useState("");
   const [regEmail, setRegEmail] = useState("");
   const [regPassword, setRegPassword] = useState("");
@@ -62,6 +63,7 @@ export default function Login({ initialMode = "login" }: LoginProps) {
       await loginMutation.mutateAsync({
         username: user,
         password: loginPassword,
+        rememberMe,
       });
       await utils.auth.me.invalidate();
       const verifiedUser = await utils.auth.me.fetch(undefined, { staleTime: 0 });
@@ -97,13 +99,23 @@ export default function Login({ initialMode = "login" }: LoginProps) {
         username: user,
         email: regEmail.trim(),
         password: regPassword,
+        rememberMe: true,
       });
-      const successMsg = `Account created for ${user || "new member"}. Please sign in.`;
-      setFormSuccess(successMsg);
-      toast.success(successMsg);
+      await utils.auth.me.invalidate();
+      const verifiedUser = await utils.auth.me.fetch(undefined, { staleTime: 0 });
       setRegUsername("");
       setRegEmail("");
       setRegPassword("");
+      if (verifiedUser) {
+        const successMsg = `Welcome to TargetX, ${verifiedUser.name || user || "member"}. Redirecting...`;
+        setFormSuccess(successMsg);
+        toast.success(successMsg);
+        setLocation("/home");
+        return;
+      }
+      const successMsg = `Account created for ${user || "new member"}. Please sign in.`;
+      setFormSuccess(successMsg);
+      toast.success(successMsg);
       window.setTimeout(() => switchMode(false), 650);
     } catch (err) {
       const message =
@@ -239,7 +251,7 @@ export default function Login({ initialMode = "login" }: LoginProps) {
                       htmlFor="loginUsername"
                       className="mb-1.5 block text-xs font-medium text-zinc-700"
                     >
-                      Username
+                      Username or Email
                     </label>
                     <input
                       type="text"
@@ -247,7 +259,7 @@ export default function Login({ initialMode = "login" }: LoginProps) {
                       name="username"
                       required
                       autoComplete="username"
-                      placeholder="Enter your username"
+                      placeholder="Enter your username or email"
                       value={loginUsername}
                       onChange={(e) => setLoginUsername(e.target.value)}
                       className="h-10 w-full rounded-xl border border-zinc-200 bg-white px-3.5 text-sm text-zinc-950 placeholder:text-zinc-400 transition-colors focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/15"
@@ -287,6 +299,22 @@ export default function Login({ initialMode = "login" }: LoginProps) {
                         {showLoginPw ? <EyeSlash size={16} /> : <Eye size={16} />}
                       </button>
                     </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-0.5">
+                    <label
+                      htmlFor="rememberMe"
+                      className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-600 select-none"
+                    >
+                      <input
+                        id="rememberMe"
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={(e) => setRememberMe(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-zinc-300 accent-[#0F766E]"
+                      />
+                      <span>Keep me signed in</span>
+                    </label>
                   </div>
 
                   <button

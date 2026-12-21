@@ -1,6 +1,6 @@
 import { COOKIE_NAME, ONE_YEAR_MS } from "@shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
-import { authenticateLocalUser, registerLocalUser } from "./_core/localAuth";
+import { authenticateLocalUserAsync, registerLocalUserAsync } from "./_core/localAuth";
 import { sdk } from "./_core/sdk";
 import { systemRouter } from "./_core/systemRouter";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
@@ -51,10 +51,11 @@ export const appRouter = router({
         z.object({
           username: z.string().trim().min(1).max(128),
           password: z.string().min(1).max(256),
+          rememberMe: z.boolean().optional().default(true),
         })
       )
       .mutation(async ({ ctx, input }) => {
-        const localUser = authenticateLocalUser({
+        const localUser = await authenticateLocalUserAsync({
           username: input.username,
           password: input.password,
         });
@@ -71,6 +72,7 @@ export const appRouter = router({
           loginMethod: "local",
           lastSignedIn: new Date(),
         });
+        const rememberMe = input.rememberMe !== false;
         const sessionToken = await sdk.createSessionToken(localUser.openId, {
           name: localUser.name,
           expiresInMs: ONE_YEAR_MS,
@@ -78,7 +80,7 @@ export const appRouter = router({
         const cookieOptions = getSessionCookieOptions(ctx.req);
         ctx.res.cookie(COOKIE_NAME, sessionToken, {
           ...cookieOptions,
-          maxAge: ONE_YEAR_MS,
+          ...(rememberMe ? { maxAge: ONE_YEAR_MS } : {}),
         });
         return {
           success: true,
@@ -95,11 +97,12 @@ export const appRouter = router({
           username: z.string().trim().min(1).max(128),
           email: z.string().trim().email().max(320),
           password: z.string().min(1).max(256),
+          rememberMe: z.boolean().optional().default(true),
         })
       )
-      .mutation(async ({ input }) => {
+      .mutation(async ({ ctx, input }) => {
         try {
-          const localUser = registerLocalUser({
+          const localUser = await registerLocalUserAsync({
             username: input.username,
             email: input.email,
             password: input.password,
@@ -110,6 +113,16 @@ export const appRouter = router({
             email: localUser.email,
             loginMethod: "local",
             lastSignedIn: new Date(),
+          });
+          const rememberMe = input.rememberMe !== false;
+          const sessionToken = await sdk.createSessionToken(localUser.openId, {
+            name: localUser.name,
+            expiresInMs: ONE_YEAR_MS,
+          });
+          const cookieOptions = getSessionCookieOptions(ctx.req);
+          ctx.res.cookie(COOKIE_NAME, sessionToken, {
+            ...cookieOptions,
+            ...(rememberMe ? { maxAge: ONE_YEAR_MS } : {}),
           });
           return {
             success: true,

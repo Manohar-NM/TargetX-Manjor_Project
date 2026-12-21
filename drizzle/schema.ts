@@ -20,6 +20,23 @@ export const users = mysqlTable("users", {
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 
+/**
+ * Persistent password credentials for local username/password authentication.
+ * Stored separately from `users` so `auth.me` never exposes password hashes.
+ */
+export const localCredentials = mysqlTable("localCredentials", {
+  id: int("id").autoincrement().primaryKey(),
+  openId: varchar("openId", { length: 64 }).notNull().unique(),
+  username: varchar("username", { length: 128 }).notNull(),
+  email: varchar("email", { length: 320 }),
+  passwordHash: varchar("passwordHash", { length: 256 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type LocalCredential = typeof localCredentials.$inferSelect;
+export type InsertLocalCredential = typeof localCredentials.$inferInsert;
+
 /* ──────────────────────────────────────────────────────────────────────────────
    TargetX CRISPR Analysis Schema
    ────────────────────────────────────────────────────────────────────────────── */
