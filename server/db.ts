@@ -20,12 +20,52 @@ import path from "path";
 let _pool: mysql.Pool | null = null;
 let _db: (MySql2Database<any> & { $client: any }) | null = null;
 
+function buildMysqlSslOptions(hostname: string, rawUrl: string): mysql.SslOptions | undefined {
+  const isAiven = hostname.endsWith(".aivencloud.com");
+  if (isAiven) {
+    const caPath = path.resolve(process.cwd(), "certs", "aiven-ca.pem");
+    if (fs.existsSync(caPath)) {
+      return {
+        ca: fs.readFileSync(caPath, "utf-8"),
+        rejectUnauthorized: true,
+      };
+    }
+  }
+
+  const isLocal = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+  const requiresTls =
+    hostname.includes("tidbcloud.com") ||
+    /ssl-mode=(REQUIRED|VERIFY_CA|VERIFY_IDENTITY)/i.test(rawUrl) ||
+    /ssl=/i.test(rawUrl) ||
+    (!isLocal && process.env.DATABASE_SSL !== "false");
+
+  if (!requiresTls) return undefined;
+
+  const customCaPath = process.env.DATABASE_SSL_CA
+    ? path.resolve(process.cwd(), process.env.DATABASE_SSL_CA)
+    : null;
+  if (customCaPath && fs.existsSync(customCaPath)) {
+    return {
+      ca: fs.readFileSync(customCaPath, "utf-8"),
+      minVersion: "TLSv1.2",
+      rejectUnauthorized: true,
+    };
+  }
+
+  return {
+    minVersion: "TLSv1.2",
+    rejectUnauthorized: true,
+  };
+}
+
 export async function getDb() {
   if (!_db && process.env.DATABASE_URL) {
     try {
-      const caPath = path.resolve(process.cwd(), "certs", "aiven-ca.pem");
-      const hasCa = fs.existsSync(caPath);
-      const cleanUrl = process.env.DATABASE_URL.replace(/\?ssl-mode=REQUIRED(&|$)/, "").replace(/\?$/, "");
+      const rawUrl = process.env.DATABASE_URL.trim();
+      const cleanUrl = rawUrl
+        .replace(/\?ssl-mode=[^&]+(&|$)/i, "?")
+        .replace(/\?ssl=[^&]+(&|$)/i, "?")
+        .replace(/\?$/, "");
       const u = new URL(cleanUrl.replace(/^mysql:/, "http:"));
 
       const poolOptions: mysql.PoolOptions = {
@@ -41,12 +81,9 @@ export async function getDb() {
         keepAliveInitialDelay: 10000,
       };
 
-      if (hasCa) {
-        const ca = fs.readFileSync(caPath, "utf-8");
-        poolOptions.ssl = {
-          ca,
-          rejectUnauthorized: true,
-        };
+      const sslOptions = buildMysqlSslOptions(u.hostname, rawUrl);
+      if (sslOptions) {
+        poolOptions.ssl = sslOptions;
       }
 
       _pool = mysql.createPool(poolOptions);
