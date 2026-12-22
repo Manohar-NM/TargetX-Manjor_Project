@@ -76,27 +76,116 @@ export function buildEfficiencyChartData(
 export const DASHBOARD_RANKING_DESCRIPTION =
   "Ranked primarily by Deterministic Sequence Quality Heuristic (0-100, coordinate tie-break). Weighted ML Ensemble (50% LGB / 35% GBR / 15% RF) and DeepSpCas9 v2 (HEK293T) in-silico surrogates are reported alongside without altering finalRank.";
 
-export function buildOffTargetNoticeContext(project?: {
-  targetGene?: string | null;
-  organism?: string | null;
-  genome?: string | null;
-  inputMode?: string | null;
-} | null) {
+export function buildOffTargetNoticeContext(
+  project?: {
+    targetGene?: string | null;
+    organism?: string | null;
+    genome?: string | null;
+    inputMode?: string | null;
+  } | null,
+  stage5Record?: {
+    status?: string | null;
+    outputSummary?: string | null;
+    outputData?: unknown;
+    error?: string | null;
+  } | null,
+  candidates?: Array<{
+    offTargetRisk?: string | null;
+    totalOfftargetSites?: number | null;
+  }> | null
+) {
+  const genomeLabel = project?.genome || "GRCh38 / IRGSP-1.0";
+  const d5 = (
+    stage5Record?.outputData && typeof stage5Record.outputData === "object"
+      ? stage5Record.outputData
+      : {}
+  ) as Record<string, any>;
+  const candList = Array.isArray(candidates) ? candidates : [];
+  const assessedCandidates = candList.filter(
+    (c) => c.offTargetRisk && c.offTargetRisk !== "unassessed"
+  );
+  const totalSitesFromCands = candList.reduce(
+    (sum, c) => sum + (typeof c.totalOfftargetSites === "number" ? c.totalOfftargetSites : 0),
+    0
+  );
+  const stateRaw = String(d5.assessmentState || d5.status || "").toUpperCase();
+
+  if (stateRaw === "FAILED" || stage5Record?.status === "error") {
+    return {
+      statusLabel: "FAILED",
+      tone: "rose" as const,
+      isAssessed: false,
+      totalSites: 0,
+      heading: `Off-Target Alignment Failed (${d5.referenceRequired || genomeLabel})`,
+      body:
+        d5.errorDetails ||
+        stage5Record?.error ||
+        stage5Record?.outputSummary ||
+        "Off-target alignment engine returned an execution error; candidate off-target risk remains unverified.",
+    };
+  }
+
+  const hasAssessedStage =
+    stateRaw === "ASSESSED" ||
+    stateRaw === "ASSESSED_WITH_HITS" ||
+    stateRaw === "ASSESSED_ZERO_HITS";
+
+  if (hasAssessedStage || assessedCandidates.length > 0) {
+    const totalHits =
+      typeof d5.totalOffTargetSitesFound === "number"
+        ? d5.totalOffTargetSitesFound
+        : totalSitesFromCands;
+    const highCount = assessedCandidates.filter((c) => c.offTargetRisk === "high").length;
+    const medCount = assessedCandidates.filter((c) => c.offTargetRisk === "medium").length;
+    const lowCount = assessedCandidates.filter((c) => c.offTargetRisk === "low").length;
+    const mm = d5.maxMismatches ?? 3;
+    const pam = d5.pamRule || "NGG";
+    const engine = d5.engine || "Whole-Genome Scanner";
+    const refLabel = d5.referenceRequired || genomeLabel;
+
+    if (totalHits === 0) {
+      return {
+        statusLabel: "ASSESSED · 0 HITS",
+        tone: "teal" as const,
+        isAssessed: true,
+        totalSites: 0,
+        heading: `Genome-Wide Alignment Complete — 0 Off-Target Sites (${refLabel})`,
+        body: `Executed ${engine} against ${refLabel} (${pam} PAM, <= ${mm} mismatches) across ${d5.candidatesEvaluated ?? assessedCandidates.length} guide(s). Zero potential off-target sites detected within configured search limits (${d5.onTargetRecoveredCount ?? 0} on-target loci recovered).`,
+      };
+    }
+
+    return {
+      statusLabel: `ASSESSED · ${totalHits} SITE${totalHits === 1 ? "" : "S"}`,
+      tone: highCount > 0 ? ("amber" as const) : ("teal" as const),
+      isAssessed: true,
+      totalSites: totalHits,
+      heading: `Genome-Wide Alignment Complete (${refLabel} · ${engine})`,
+      body: `Evaluated ${d5.candidatesEvaluated ?? assessedCandidates.length} guide(s) against ${refLabel} (${pam} PAM, <= ${mm} mismatches) and detected ${totalHits} potential off-target site(s) (${lowCount} low, ${medCount} medium, ${highCount} high risk). Click any candidate's risk badge to inspect hit coordinates, CFD & MIT metrics.`,
+    };
+  }
+
   const isCustomSeq =
     !project ||
     project.inputMode === "sequence" ||
     !project.targetGene ||
     project.targetGene.trim() === "";
-  const genomeLabel = project?.genome || "GRCh38 / IRGSP-1.0";
 
   if (isCustomSeq) {
     return {
+      statusLabel: "UNASSESSED",
+      tone: "amber" as const,
+      isAssessed: false,
+      totalSites: 0,
       heading: "Alignment Notice for Isolated Input Sequences",
       body: `Whole-genome off-target alignment was not performed because this project analyzed an isolated custom DNA sequence without an attached indexed reference genome (e.g. ${genomeLabel} Cas-OFFinder database). In accordance with strict scientific integrity standards, zero synthetic off-target sites or cleavage probabilities were fabricated.`,
     };
   }
 
   return {
+    statusLabel: "UNASSESSED",
+    tone: "amber" as const,
+    isAssessed: false,
+    totalSites: 0,
     heading: `Alignment Notice for ${project.targetGene} (${genomeLabel})`,
     body: `Whole-genome off-target alignment was not performed for target gene ${project.targetGene} (${project.organism || "target organism"}, ${genomeLabel}) because an indexed whole-genome off-target database (e.g. Cas-OFFinder / genome-wide mismatch index) is not attached in this phase. In accordance with strict scientific integrity standards, zero synthetic off-target sites or cleavage probabilities were fabricated.`,
   };
@@ -274,8 +363,17 @@ export function formatStageTimestamp(ts?: Date | string | null): string | null {
 
 export function formatStageStatusLabel(status?: string | null, stageName?: string | null, outputData?: unknown): string {
   const data = (outputData && typeof outputData === "object" ? outputData : {}) as Record<string, unknown>;
-  if (stageName === "offtarget" && status === "complete" && data.status === "unassessed") {
-    return "Unassessed";
+  if (stageName === "offtarget") {
+    const raw = String(data.assessmentState || data.status || "").toUpperCase();
+    if (status === "complete" && (raw === "UNASSESSED" || data.status === "unassessed")) {
+      return "Unassessed";
+    }
+    if (raw === "FAILED" || status === "partial" || status === "error") {
+      return status === "error" || raw === "FAILED" ? "Failed" : "Partial";
+    }
+    if (status === "complete" && (raw === "ASSESSED" || raw === "ASSESSED_WITH_HITS" || raw === "ASSESSED_ZERO_HITS")) {
+      return "Assessed";
+    }
   }
   switch (status) {
     case "running":

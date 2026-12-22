@@ -590,7 +590,16 @@ export function buildBiologicalHandoffSteps(
           break;
         }
         case 5: {
-          artifactLabel = "UNASSESSED";
+          const raw = String(data.assessmentState || data.status || "").toUpperCase();
+          if (raw === "FAILED" || status === "partial") {
+            artifactLabel = "Alignment failed";
+          } else if (raw === "ASSESSED" || raw === "ASSESSED_WITH_HITS") {
+            artifactLabel = `${data.totalOffTargetSitesFound ?? 0} off-target hit(s)`;
+          } else if (raw === "ASSESSED_ZERO_HITS") {
+            artifactLabel = "0 hits (Assessed)";
+          } else {
+            artifactLabel = "UNASSESSED";
+          }
           break;
         }
         case 6: {
@@ -997,13 +1006,43 @@ export function buildStageOperations(
   }
 
   if (stageOrder === 5) {
+    const rawState = String(d5.assessmentState || d5.status || "").toUpperCase();
+    const isAssessed =
+      rawState === "ASSESSED" ||
+      rawState === "ASSESSED_WITH_HITS" ||
+      rawState === "ASSESSED_ZERO_HITS";
+    const isFailed = rawState === "FAILED" || display.isPartial || display.isError;
+    const alignStatus: OperationStepStatus = isFailed
+      ? "failed"
+      : isAssessed
+        ? "completed"
+        : display.isComplete
+          ? "warning"
+          : baseStatus;
     return [
       makeOp(
         "s5_index",
-        "Whole-Genome Off-Target Alignment Check",
-        "Checks availability of indexed genome-wide mismatch search database; enforces strict zero-fabrication guard.",
-        display.isComplete ? "warning" : baseStatus,
-        display.isComplete ? `UNASSESSED (${d5.referenceRequired || projectData?.genome || "index"} required)` : undefined
+        "Whole-Genome Off-Target Alignment",
+        "Searches configured worker or locally verified FASTA (both strands, NGG PAM, <=3 mismatches) and keeps unverified genomes UNASSESSED.",
+        alignStatus,
+        isAssessed
+          ? `${rawState}: ${d5.totalOffTargetSitesFound ?? 0} site(s) across ${d5.candidatesEvaluated ?? 0} guides (${d5.engine || "Scanner"})`
+          : isFailed
+            ? `Failed: ${d5.errorDetails || display.errorDetail || "Execution error"}`
+            : display.isComplete
+              ? `UNASSESSED (${d5.referenceRequired || projectData?.genome || "index"} required)`
+              : undefined
+      ),
+      makeOp(
+        "s5_score",
+        "CFD (Doench 2016) & MIT (Hsu 2013) Scoring",
+        "Computes hit-level cleavage frequency (CFD), aggregate MIT specificity, and updates MySQL offTargetSites & grnaCandidates.",
+        isAssessed ? "completed" : isFailed ? "failed" : display.isComplete ? "warning" : baseStatus,
+        isAssessed
+          ? `${d5.onTargetRecoveredCount ?? 0} on-target recovered · ${d5.totalOffTargetSitesFound ?? 0} off-target hits scored`
+          : display.isComplete
+            ? "Skipped (no genomic alignments)"
+            : undefined
       ),
     ];
   }
@@ -1237,23 +1276,52 @@ export function buildStageExecutionTrace(
     }
   } else if (stageOrder === 5) {
     const genomeReq = d5.referenceRequired || d1.assembly || projectData?.genome || "Target Genome";
+    const rawState = String(d5.assessmentState || d5.status || "").toUpperCase();
+    const isAssessed =
+      rawState === "ASSESSED" ||
+      rawState === "ASSESSED_WITH_HITS" ||
+      rawState === "ASSESSED_ZERO_HITS";
+    const isFailed = rawState === "FAILED" || display.isPartial || display.isError;
     inputItems.push(
-      { label: "Candidate Spacers", value: `${d4.candidateCount ?? d3.candidateCount ?? candidateCount} spacers` },
-      { label: "Required Reference Index", value: String(genomeReq), tone: "mono" }
+      { label: "Candidate Spacers", value: `${d5.candidatesEvaluated ?? d4.candidateCount ?? d3.candidateCount ?? candidateCount} spacers` },
+      { label: "Required Reference Index", value: String(genomeReq), tone: "mono" },
+      { label: "Search Config", value: `${d5.pamRule || "NGG"} PAM · <= ${d5.maxMismatches ?? 3} mismatches`, tone: "mono" }
     );
     methodBullets.push(
-      "Verifies whether a genome-wide mismatch search index (Cas-OFFinder / reference index) is configured for this assembly.",
-      "Enforces strict no-fabrication guard: unassessed candidates keep offTargetRisk = 'unassessed'."
+      "Routes to Idea B remote off-target worker if configured, or Idea A streaming low-memory (<20 MB RAM) genome scanner over SHA-256 verified local FASTA.",
+      "Excludes verified on-target locus, scores genuine hits with CFD (Doench 2016) + MIT (Hsu 2013), and enforces UNASSESSED/FAILED guards when unavailable."
     );
-    if (display.isComplete) {
+    if (isAssessed) {
+      const hitsCount = Number(d5.totalOffTargetSitesFound ?? 0);
+      outputItems.push(
+        {
+          label: "Off-Target Status",
+          value: hitsCount > 0 ? "ASSESSED — HITS DETECTED" : "ASSESSED — 0 HITS FOUND",
+          tone: "teal",
+        },
+        { label: "Detected Off-Target Sites", value: `${hitsCount} sites`, tone: "mono" },
+        { label: "On-Target Recovered", value: `${d5.onTargetRecoveredCount ?? 0} / ${d5.candidatesEvaluated ?? candidateCount}`, tone: "mono" },
+        { label: "Alignment Engine", value: String(d5.engine || "Streaming Scanner") }
+      );
+    } else if (isFailed) {
+      outputItems.push(
+        { label: "Off-Target Status", value: "FAILED", tone: "rose" },
+        { label: "Failure Reason", value: String(d5.errorDetails || display.errorDetail || "Engine error") }
+      );
+      alerts.push({
+        level: "rose",
+        title: "Off-Target Alignment Failed",
+        detail: String(d5.errorDetails || display.errorDetail || "Worker or scanner execution failed."),
+      });
+    } else if (display.isComplete) {
       outputItems.push(
         { label: "Off-Target Status", value: "UNASSESSED", tone: "amber" },
-        { label: "Fabricated Sites", value: "0 (Alignment index absent)", tone: "mono" }
+        { label: "Detected Off-Target Sites", value: "Not searched (Reference unavailable)", tone: "mono" }
       );
       alerts.push({
         level: "amber",
         title: "Whole-Genome Off-Target Alignment Not Run",
-        detail: `No indexed whole-genome off-target database is attached for ${genomeReq}. Off-target specificity must be checked externally before wet-lab synthesis.`,
+        detail: `No off-target worker or indexed FASTA is attached for ${genomeReq}. Off-target specificity remains unassessed.`,
       });
     }
   } else if (stageOrder === 6) {
@@ -1286,7 +1354,17 @@ export function buildStageExecutionTrace(
     inputItems.push(
       { label: "Ranked Guides", value: `${cnt} guides (by Heuristic Score)` },
       { label: "Attribution Method", value: d6.isGenuineShap ? "TreeSHAP (LGB+GBR)" : "Heuristic / Unavailable" },
-      { label: "Off-Target Flag", value: String(d5.status || "unassessed").toUpperCase(), tone: "amber" }
+      {
+        label: "Off-Target Flag",
+        value:
+          String(d5.assessmentState || d5.status || "unassessed").toUpperCase(),
+        tone:
+          String(d5.status || "").toLowerCase() === "assessed"
+            ? "teal"
+            : String(d5.status || "").toLowerCase() === "failed"
+              ? "rose"
+              : "amber",
+      }
     );
     methodBullets.push(
       "Orders candidates by primary Heuristic Suitability (0-100, coordinate tie-break) without re-ranking by mammalian ML surrogates.",

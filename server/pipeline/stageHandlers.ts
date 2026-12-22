@@ -20,6 +20,7 @@ import {
   GenomicValidationReport,
 } from "./genomicValidator";
 import { emitPipelineEvent, serializeStageForEvent } from "./pipelineEvents";
+import { assessProjectOffTargets, type Stage6AssessmentResult } from "./offtargetEngine";
 
 /**
  * TargetX Backend Pipeline Stage Handler — Real Genomic & ML Processing
@@ -1047,16 +1048,225 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
       };
     }
 
-    // ── STAGE 6: Off-Target Analysis ──
-    await updateStage(5, "running", `Checking genome-wide off-target reference index availability for ${detectedGenome}...`);
+    // ── STAGE 6: Off-Target Analysis (Idea B Remote Worker -> Idea A Streaming Genome Scanner) ──
+    await updateStage(
+      5,
+      "running",
+      `Checking whole-genome off-target worker / reference availability for ${detectedGenome} (${savedCandidates.length} candidate(s))...`
+    );
 
-    const offtargetSummary = `Off-target genome alignment: Requires indexed whole-genome reference (${detectedGenome} for ${detectedOrganism}). Whole-genome off-target search unassessed in P0; no synthetic sites fabricated.`;
-    await updateStage(5, "complete", offtargetSummary, {
-      status: "unassessed",
-      totalOffTargetSitesFound: 0,
-      assessment: "unassessed",
-      referenceRequired: detectedGenome,
+    emitPipelineEvent({
+      type: "substage_update",
+      projectId,
+      stageOrder: 5,
+      operationId: "s5_index",
+      status: "running",
+      resultText: `Checking off-target engine & ${detectedGenome} index...`,
+      emittedAt: new Date().toISOString(),
     });
+
+    const stage6Result: Stage6AssessmentResult = await assessProjectOffTargets({
+      candidates: savedCandidates.map((c) => ({
+        id: c.guideName,
+        dbId: c.dbId,
+        guideSequence: c.guideSequence,
+        pamSequence: c.pamSequence,
+        chromosome: genomicValidation ? targetChr : null,
+        startPosition: (c.genomicStart as number | null) ?? c.startPosition,
+        endPosition: (c.genomicEnd as number | null) ?? c.endPosition,
+        strand: (c.genomicStrand as "+" | "-" | null) ?? c.strand,
+        genomicCoordinatesVerified: Boolean(c.genomicCoordinatesVerified),
+      })),
+      genome: detectedGenome,
+      organism: detectedOrganism,
+      maxMismatches: 3,
+      pamRule: "NGG",
+      onProgress: (msg) => {
+        emitPipelineEvent({
+          type: "substage_update",
+          projectId,
+          stageOrder: 5,
+          operationId: "s5_index",
+          status: "running",
+          resultText: msg,
+          emittedAt: new Date().toISOString(),
+        });
+      },
+    });
+
+    const offTargetSummaryMap = new Map(
+      stage6Result.summaries.map((s) => [s.candidateId, s])
+    );
+
+    for (const cand of savedCandidates as Array<(typeof savedCandidates)[number] & {
+      totalOfftargetSites?: number;
+      offTargetRisk?: "low" | "medium" | "high" | "unassessed";
+      seedMismatchCount?: number;
+      maxCfdScore?: number | null;
+      aggregateMitScore?: number | null;
+    }>) {
+      const s = offTargetSummaryMap.get(cand.guideName);
+      if (s) {
+        cand.totalOfftargetSites = s.totalOfftargetSites;
+        cand.offTargetRisk = s.offTargetRisk;
+        cand.seedMismatchCount = s.seedMismatchCount;
+        cand.maxCfdScore = s.maxCfdScore;
+        cand.aggregateMitScore = s.aggregateMitScore;
+      } else {
+        cand.totalOfftargetSites = 0;
+        cand.offTargetRisk = "unassessed";
+        cand.seedMismatchCount = 0;
+      }
+    }
+
+    const isStage6Assessed =
+      stage6Result.assessmentState === "ASSESSED_WITH_HITS" ||
+      stage6Result.assessmentState === "ASSESSED_ZERO_HITS";
+
+    if (isStage6Assessed) {
+      const dbSites: Array<{
+        candidateId: number;
+        projectId: number;
+        chromosome: string;
+        position: number;
+        strand?: string;
+        mismatchCount: number;
+        mismatchPositions?: number[];
+        pamSequence?: string;
+        cleavageProbability?: number;
+        severity?: "safe" | "caution" | "risk" | "critical";
+        genomicContext?: string;
+        isInCodingRegion?: boolean;
+      }> = [];
+
+      const dbCandidateUpdates: Array<{
+        candidateId: number;
+        totalOfftargetSites: number;
+        offTargetRisk: "low" | "medium" | "high" | "unassessed";
+        seedMismatchCount: number;
+      }> = [];
+
+      for (const s of stage6Result.summaries) {
+        if (typeof s.dbId === "number") {
+          dbCandidateUpdates.push({
+            candidateId: s.dbId,
+            totalOfftargetSites: s.totalOfftargetSites,
+            offTargetRisk: s.offTargetRisk,
+            seedMismatchCount: s.seedMismatchCount,
+          });
+          // Store top 50 highest-risk hits per guide in offTargetSites table
+          for (const h of s.hits.slice(0, 50)) {
+            dbSites.push({
+              candidateId: s.dbId,
+              projectId,
+              chromosome: h.chromosome,
+              position: h.position,
+              strand: h.strand,
+              mismatchCount: h.mismatchCount,
+              mismatchPositions: h.mismatchPositions,
+              pamSequence: h.pam3,
+              cleavageProbability: h.cfdScore,
+              severity: h.severity,
+              genomicContext:
+                h.nearbyGene ||
+                `${h.matchedSequence23} (MIT=${h.mitHitScore.toFixed(3)})`,
+              isInCodingRegion: Boolean(h.isInCodingRegion),
+            });
+          }
+        }
+      }
+
+      try {
+        if (dbSites.length > 0) {
+          await db.createOffTargetSitesBatch(dbSites);
+        }
+        if (dbCandidateUpdates.length > 0) {
+          await db.updateCandidateOffTargetSummariesBatch(projectId, dbCandidateUpdates);
+        }
+      } catch (offPersistErr) {
+        console.warn("[Pipeline Stage 6] Off-target DB persistence error:", offPersistErr);
+      }
+
+      emitPipelineEvent({
+        type: "substage_update",
+        projectId,
+        stageOrder: 5,
+        operationId: "s5_index",
+        status: "completed",
+        resultText: `${stage6Result.assessmentState}: ${stage6Result.totalOffTargetSitesFound} sites across ${stage6Result.candidatesEvaluated} guides`,
+        emittedAt: new Date().toISOString(),
+      });
+
+      await updateStage(5, "complete", stage6Result.reason, {
+        status: "assessed",
+        assessment: stage6Result.assessmentState,
+        assessmentState: stage6Result.assessmentState,
+        engine: stage6Result.engine,
+        referenceRequired: stage6Result.assemblyId,
+        referenceSource: stage6Result.referenceSource,
+        referenceChecksum: stage6Result.referenceChecksum,
+        maxMismatches: stage6Result.maxMismatches,
+        pamRule: stage6Result.pamRule,
+        bulgesSupported: stage6Result.bulgesSupported,
+        candidatesEvaluated: stage6Result.candidatesEvaluated,
+        candidatesSkipped: stage6Result.candidatesSkipped,
+        onTargetRecoveredCount: stage6Result.onTargetRecoveredCount,
+        totalOffTargetSitesFound: stage6Result.totalOffTargetSitesFound,
+        durationMs: stage6Result.durationMs,
+        scientificDisclosure:
+          "CFD (Doench 2016) and MIT (Hsu 2013) scores are computational off-target cleavage propensity models, not experimentally measured editing frequencies.",
+      });
+    } else if (stage6Result.assessmentState === "FAILED") {
+      emitPipelineEvent({
+        type: "substage_update",
+        projectId,
+        stageOrder: 5,
+        operationId: "s5_index",
+        status: "failed",
+        resultText: stage6Result.error || stage6Result.reason,
+        emittedAt: new Date().toISOString(),
+      });
+
+      await updateStage(
+        5,
+        "partial",
+        stage6Result.reason,
+        {
+          status: "failed",
+          assessment: "failed",
+          assessmentState: "FAILED",
+          engine: stage6Result.engine,
+          referenceRequired: stage6Result.assemblyId,
+          maxMismatches: stage6Result.maxMismatches,
+          pamRule: stage6Result.pamRule,
+          totalOffTargetSitesFound: 0,
+          errorDetails: stage6Result.error || stage6Result.reason,
+        },
+        stage6Result.error || stage6Result.reason
+      );
+    } else {
+      emitPipelineEvent({
+        type: "substage_update",
+        projectId,
+        stageOrder: 5,
+        operationId: "s5_index",
+        status: "warning",
+        resultText: `UNASSESSED (${stage6Result.assemblyId} index/worker unavailable)`,
+        emittedAt: new Date().toISOString(),
+      });
+
+      const offtargetSummary = `Off-target genome alignment: ${stage6Result.reason} Whole-genome off-target search unassessed; no synthetic sites fabricated.`;
+      await updateStage(5, "complete", offtargetSummary, {
+        status: "unassessed",
+        assessment: "unassessed",
+        assessmentState: "UNASSESSED",
+        engine: stage6Result.engine,
+        totalOffTargetSitesFound: 0,
+        referenceRequired: stage6Result.assemblyId,
+        maxMismatches: stage6Result.maxMismatches,
+        pamRule: stage6Result.pamRule,
+      });
+    }
 
     // ── STAGE 7: Explainability (Genuine TreeSHAP when ML succeeded; explicitly labeled Heuristic fallback otherwise) ──
     await updateStage(6, "running", "Computing shap.TreeExplainer feature attributions across eligible candidates...");
@@ -1265,7 +1475,10 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
       ensembleScore: c.ensembleScore,
       deepSpCas9Score: c.deepSpCas9Score,
       mlStatus: c.mlStatus,
-      offTargetRisk: "unassessed",
+      offTargetRisk: (c as any).offTargetRisk || "unassessed",
+      totalOfftargetSites: (c as any).totalOfftargetSites ?? 0,
+      maxCfdScore: (c as any).maxCfdScore ?? null,
+      aggregateMitScore: (c as any).aggregateMitScore ?? null,
     });
 
     const topByHeuristicRank = savedCandidates.slice(0, 5).map(annotateReportCandidate);
@@ -1291,9 +1504,15 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
       ? "rice protoplast / callus empirical validation"
       : `${detectedOrganism} cell-based / RNP empirical validation`;
 
+    const offTargetRecommendationNote = isStage6Assessed
+      ? `Genome-wide off-target search (${stage6Result.engine}, ${stage6Result.assemblyId}, <= ${stage6Result.maxMismatches} mismatches) evaluated ${stage6Result.candidatesEvaluated} guide(s) and detected ${stage6Result.totalOffTargetSitesFound} potential off-target site(s); CFD/MIT metrics are computational predictions requiring experimental confirmation.`
+      : stage6Result.assessmentState === "FAILED"
+        ? `Genome-wide off-target alignment failed (${stage6Result.error || stage6Result.reason}); off-target risk remains unverified.`
+        : `Genome-wide off-target risk remains UNASSESSED (no whole-genome off-target worker or staged ${detectedGenome} reference attached).`;
+
     const recommendations =
       savedCandidates.length > 0
-        ? `Consider ${validationProtocolNote} prioritizing candidates evaluated across BOTH Heuristic Quality (${topGuide.guideName}, Heuristic ${topGuide.heuristicScore}/100)${topMlGuide ? ` and top Azimuth ML Ensemble prediction (${topMlGuide.guideName}, ensemble ${topMlGuide.ensembleScore})` : ""}. Note: Azimuth ensemble (0–1) and DeepSpCas9 v2 (0–100% HEK293T) are distinct mammalian in-silico surrogates and do not measure empirical editing efficiency in ${detectedOrganism}; genome-wide off-target risk remains UNASSESSED.`
+        ? `Consider ${validationProtocolNote} prioritizing candidates evaluated across BOTH Heuristic Quality (${topGuide.guideName}, Heuristic ${topGuide.heuristicScore}/100)${topMlGuide ? ` and top Azimuth ML Ensemble prediction (${topMlGuide.guideName}, ensemble ${topMlGuide.ensembleScore})` : ""}. Note: Azimuth ensemble (0–1) and DeepSpCas9 v2 (0–100% HEK293T) are distinct mammalian in-silico surrogates and do not measure empirical editing efficiency in ${detectedOrganism}; ${offTargetRecommendationNote}`
         : "Consider targeting with an alternative CRISPR endonuclease (e.g. Cas12a/Cpf1 for T-rich PAMs) as no SpCas9 NGG sites are present.";
 
     const reportResultsPayload = {
@@ -1337,8 +1556,18 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
           mean: avgDeepSpCas9,
         },
         offTargetAnalysis: {
-          status: "unassessed",
-          totalOffTargetSitesFound: 0,
+          status: isStage6Assessed
+            ? "assessed"
+            : stage6Result.assessmentState === "FAILED"
+              ? "failed"
+              : "unassessed",
+          assessmentState: stage6Result.assessmentState,
+          engine: stage6Result.engine,
+          assemblyId: stage6Result.assemblyId,
+          maxMismatches: stage6Result.maxMismatches,
+          candidatesEvaluated: stage6Result.candidatesEvaluated,
+          onTargetRecoveredCount: stage6Result.onTargetRecoveredCount,
+          totalOffTargetSitesFound: stage6Result.totalOffTargetSitesFound,
         },
       },
       explainability: {

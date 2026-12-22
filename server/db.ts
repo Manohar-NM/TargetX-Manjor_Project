@@ -797,6 +797,84 @@ export async function createOffTargetSite(input: {
   return { id: newSite.id };
 }
 
+export async function createOffTargetSitesBatch(
+  items: Array<{
+    candidateId: number;
+    projectId: number;
+    chromosome: string;
+    position: number;
+    strand?: string;
+    mismatchCount: number;
+    mismatchPositions?: number[];
+    pamSequence?: string;
+    cleavageProbability?: number;
+    severity?: "safe" | "caution" | "risk" | "critical";
+    genomicContext?: string;
+    isInCodingRegion?: boolean;
+  }>
+): Promise<number[]> {
+  if (items.length === 0) return [];
+  const db = await getDb();
+  if (!db) return localStore.createOffTargetSitesBatch(items);
+
+  const ids: number[] = [];
+  const chunkSize = 400;
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize).map((input) => ({
+      candidateId: input.candidateId,
+      projectId: input.projectId,
+      chromosome: input.chromosome.slice(0, 8),
+      position: input.position,
+      strand: (input.strand || "+").slice(0, 1),
+      mismatchCount: input.mismatchCount,
+      mismatchPositions: input.mismatchPositions || null,
+      pamSequence: input.pamSequence ? input.pamSequence.slice(0, 3) : null,
+      cleavageProbability: input.cleavageProbability ?? 0,
+      severity: input.severity || "safe",
+      genomicContext: input.genomicContext ? input.genomicContext.slice(0, 128) : null,
+      isInCodingRegion: input.isInCodingRegion ? 1 : 0,
+    }));
+    const inserted = await db.insert(offTargetSites).values(chunk).$returningId();
+    for (const r of inserted) ids.push(r.id);
+  }
+  return ids;
+}
+
+export async function updateCandidateOffTargetSummariesBatch(
+  projectId: number,
+  summaries: Array<{
+    candidateId: number;
+    totalOfftargetSites: number;
+    offTargetRisk: "low" | "medium" | "high" | "unassessed";
+    seedMismatchCount: number;
+  }>
+): Promise<void> {
+  if (summaries.length === 0) return;
+  const db = await getDb();
+  if (!db) {
+    localStore.updateCandidateOffTargetSummariesBatch(projectId, summaries);
+    return;
+  }
+
+  // Update in bounded concurrent chunks so large candidate counts finish rapidly without overwhelming pool connections
+  const batchSize = 20;
+  for (let i = 0; i < summaries.length; i += batchSize) {
+    const slice = summaries.slice(i, i + batchSize);
+    await Promise.all(
+      slice.map((s) =>
+        db
+          .update(grnaCandidates)
+          .set({
+            totalOfftargetSites: s.totalOfftargetSites,
+            offTargetRisk: s.offTargetRisk,
+            seedMismatchCount: s.seedMismatchCount,
+          })
+          .where(and(eq(grnaCandidates.id, s.candidateId), eq(grnaCandidates.projectId, projectId)))
+      )
+    );
+  }
+}
+
 export async function getCandidateOffTargets(candidateId: number, projectId: number) {
   const db = await getDb();
   if (!db) return localStore.getCandidateOffTargets(candidateId, projectId);

@@ -668,12 +668,31 @@ export default function PipelineExecution({ params }: { params?: { projectId?: s
                             ? "Coords: Unverified"
                             : "Coords: Exon-Verified"}
                         </Badge>
-                        <Badge
-                          variant="outline"
-                          className="font-mono text-[10px] bg-amber-50 border-amber-200 text-amber-800"
-                        >
-                          Off-Target: UNASSESSED
-                        </Badge>
+                        {(() => {
+                          const s5 = stageMap.get(5);
+                          const d5 = (s5?.outputData as Record<string, any> | null) || {};
+                          const rawState = String(d5.assessmentState || d5.status || "unassessed").toUpperCase();
+                          const isAssessed =
+                            rawState === "ASSESSED" ||
+                            rawState === "ASSESSED_WITH_HITS" ||
+                            rawState === "ASSESSED_ZERO_HITS";
+                          const isFailed = rawState === "FAILED" || s5?.status === "error" || s5?.status === "partial";
+                          const badgeTone = isAssessed
+                            ? "bg-teal-50 border-teal-200 text-[#0F766E]"
+                            : isFailed
+                              ? "bg-rose-50 border-rose-200 text-rose-800"
+                              : "bg-amber-50 border-amber-200 text-amber-800";
+                          const label = isAssessed
+                            ? `Off-Target: ASSESSED (${d5.totalOffTargetSitesFound ?? 0} hits)`
+                            : isFailed
+                              ? "Off-Target: FAILED"
+                              : "Off-Target: UNASSESSED";
+                          return (
+                            <Badge variant="outline" className={`font-mono text-[10px] ${badgeTone}`}>
+                              {label}
+                            </Badge>
+                          );
+                        })()}
                       </div>
                       <p className="font-sans text-xs text-zinc-600 leading-relaxed">
                         {candidates.length > 0

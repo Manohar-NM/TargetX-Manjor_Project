@@ -45,6 +45,13 @@ export default function Results({ params }: { params?: { projectId?: string } })
   const { activeProjectId, setActiveProjectId } = useProject();
   const [, setLocation] = useLocation();
   const [searchFilter, setSearchFilter] = useState("");
+  const [selectedOffTargetCandidate, setSelectedOffTargetCandidate] = useState<{
+    id: number;
+    guideName: string;
+    guideSequence: string;
+    offTargetRisk: string;
+    totalOfftargetSites: number;
+  } | null>(null);
 
   const resolvedProjectId = useMemo(() => {
     const search = typeof window !== "undefined" ? window.location.search : "";
@@ -142,8 +149,21 @@ export default function Results({ params }: { params?: { projectId?: string } })
     [shapQuery.data, topCandidate]
   );
   const offTargetNotice = useMemo(
-    () => buildOffTargetNoticeContext(project),
-    [project]
+    () => buildOffTargetNoticeContext(project, stageMap.get(5), candidates),
+    [project, stageMap, candidates]
+  );
+
+  const candidateOffTargetsQuery = trpc.offtarget.listForCandidate.useQuery(
+    {
+      candidateId: selectedOffTargetCandidate?.id ?? 0,
+      projectId: resolvedProjectId ?? 0,
+    },
+    {
+      enabled:
+        Boolean(selectedOffTargetCandidate) &&
+        Boolean(resolvedProjectId) &&
+        selectedOffTargetCandidate!.id > 0,
+    }
   );
 
   const filteredCandidates = useMemo(() => {
@@ -569,25 +589,64 @@ export default function Results({ params }: { params?: { projectId?: string } })
                 </div>
 
                 {/* Off-Target Assessment Box */}
-                <div className="tx-card p-6 border-amber-200/80">
+                <div
+                  className={`tx-card p-6 ${
+                    offTargetNotice.tone === "teal"
+                      ? "border-teal-200/80"
+                      : offTargetNotice.tone === "rose"
+                        ? "border-rose-200/80"
+                        : "border-amber-200/80"
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-2 mb-3">
                     <div className="flex items-center gap-2">
-                      <ShieldCheck size={18} className="text-amber-600" />
+                      <ShieldCheck
+                        size={18}
+                        className={
+                          offTargetNotice.tone === "teal"
+                            ? "text-[#0F766E]"
+                            : offTargetNotice.tone === "rose"
+                              ? "text-rose-600"
+                              : "text-amber-600"
+                        }
+                      />
                       <h3 className="font-sans text-sm font-semibold text-zinc-950">
                         Off-Target Assessment Status
                       </h3>
                     </div>
                     <Badge
                       variant="outline"
-                      className="bg-amber-100 border-amber-200 text-amber-800 font-mono text-[10px] font-bold"
+                      className={`font-mono text-[10px] font-bold ${
+                        offTargetNotice.tone === "teal"
+                          ? "bg-teal-50 border-teal-200 text-[#0F766E]"
+                          : offTargetNotice.tone === "rose"
+                            ? "bg-rose-100 border-rose-200 text-rose-800"
+                            : "bg-amber-100 border-amber-200 text-amber-800"
+                      }`}
                     >
-                      UNASSESSED
+                      {offTargetNotice.statusLabel}
                     </Badge>
                   </div>
-                  <h4 className="font-sans text-xs font-semibold text-amber-950 mb-1">
+                  <h4
+                    className={`font-sans text-xs font-semibold mb-1 ${
+                      offTargetNotice.tone === "teal"
+                        ? "text-zinc-950"
+                        : offTargetNotice.tone === "rose"
+                          ? "text-rose-950"
+                          : "text-amber-950"
+                    }`}
+                  >
                     {offTargetNotice.heading}
                   </h4>
-                  <p className="font-sans text-xs text-amber-900/90 leading-relaxed">
+                  <p
+                    className={`font-sans text-xs leading-relaxed ${
+                      offTargetNotice.tone === "teal"
+                        ? "text-zinc-600"
+                        : offTargetNotice.tone === "rose"
+                          ? "text-rose-900/90"
+                          : "text-amber-900/90"
+                    }`}
+                  >
                     {offTargetNotice.body}
                   </p>
                 </div>
@@ -710,15 +769,121 @@ export default function Results({ params }: { params?: { projectId?: string } })
                                 )}
                               </td>
                               <td className="py-3 px-3">
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-amber-50 text-amber-800 border border-amber-200/70">
-                                  {(c.offTargetRisk || "unassessed").toUpperCase()}
-                                </span>
+                                {(() => {
+                                  const risk = (c.offTargetRisk || "unassessed").toLowerCase();
+                                  const siteCnt = c.totalOfftargetSites ?? 0;
+                                  const pillClass =
+                                    risk === "low"
+                                      ? "bg-teal-50 text-[#0F766E] border-teal-200/80 hover:bg-teal-100/70"
+                                      : risk === "medium"
+                                        ? "bg-amber-50 text-amber-800 border-amber-200/80 hover:bg-amber-100/70"
+                                        : risk === "high"
+                                          ? "bg-rose-50 text-rose-800 border-rose-200/80 hover:bg-rose-100/70"
+                                          : "bg-amber-50 text-amber-800 border-amber-200/70";
+                                  return risk === "unassessed" ? (
+                                    <span
+                                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-medium border ${pillClass}`}
+                                    >
+                                      UNASSESSED
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedOffTargetCandidate({
+                                          id: c.id,
+                                          guideName: c.guideName,
+                                          guideSequence: c.guideSequence,
+                                          offTargetRisk: risk,
+                                          totalOfftargetSites: siteCnt,
+                                        })
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border transition-colors ${pillClass}`}
+                                      title="Inspect detected off-target genomic alignments"
+                                    >
+                                      {risk.toUpperCase()} · {siteCnt}
+                                    </button>
+                                  );
+                                })()}
                               </td>
                             </tr>
                           );
                         })}
                       </tbody>
                     </table>
+                  </div>
+                )}
+
+                {selectedOffTargetCandidate && (
+                  <div className="mt-5 p-5 rounded-2xl bg-zinc-50 border border-zinc-200/80">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                      <div>
+                        <span className="font-mono text-xs font-semibold text-zinc-950">
+                          Off-Target Alignments — {selectedOffTargetCandidate.guideName} ({selectedOffTargetCandidate.guideSequence})
+                        </span>
+                        <span className="block font-sans text-[11px] text-zinc-500 mt-0.5">
+                          Risk: {selectedOffTargetCandidate.offTargetRisk.toUpperCase()} ·{" "}
+                          {selectedOffTargetCandidate.totalOfftargetSites} off-target locus/loci (CFD & MIT predictions are computational, not experimental proof)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOffTargetCandidate(null)}
+                        className="tx-btn-secondary px-3 h-8 text-xs"
+                      >
+                        Close
+                      </button>
+                    </div>
+
+                    {candidateOffTargetsQuery.isLoading ? (
+                      <p className="text-xs font-mono text-zinc-500">Loading persisted off-target sites...</p>
+                    ) : (candidateOffTargetsQuery.data || []).length === 0 ? (
+                      <p className="text-xs font-sans text-[#0F766E]">
+                        Zero off-target sites detected within configured mismatch limits.
+                      </p>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="border-b border-zinc-200 font-mono text-[10px] uppercase text-zinc-500">
+                              <th className="py-1.5 px-2">Locus</th>
+                              <th className="py-1.5 px-2">Strand</th>
+                              <th className="py-1.5 px-2">PAM</th>
+                              <th className="py-1.5 px-2">Mismatches</th>
+                              <th className="py-1.5 px-2">CFD Score</th>
+                              <th className="py-1.5 px-2">Severity</th>
+                              <th className="py-1.5 px-2">Genomic Context</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-zinc-200/60">
+                            {(candidateOffTargetsQuery.data || []).map((site) => (
+                              <tr key={site.id} className="font-mono text-[11px]">
+                                <td className="py-1.5 px-2 text-zinc-900">
+                                  {site.chromosome}:{site.position.toLocaleString()}
+                                </td>
+                                <td className="py-1.5 px-2 text-zinc-700">{site.strand}</td>
+                                <td className="py-1.5 px-2 text-zinc-700">{site.pamSequence || "NGG"}</td>
+                                <td className="py-1.5 px-2 text-zinc-700">
+                                  {site.mismatchCount} mm
+                                  {Array.isArray(site.mismatchPositions) && site.mismatchPositions.length > 0
+                                    ? ` (pos ${site.mismatchPositions.join(",")})`
+                                    : ""}
+                                </td>
+                                <td className="py-1.5 px-2 text-zinc-900">
+                                  {typeof site.cleavageProbability === "number"
+                                    ? site.cleavageProbability.toFixed(3)
+                                    : "—"}
+                                </td>
+                                <td className="py-1.5 px-2 uppercase font-semibold">{site.severity}</td>
+                                <td className="py-1.5 px-2 font-sans text-zinc-600">
+                                  {site.genomicContext || "Intergenic"}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

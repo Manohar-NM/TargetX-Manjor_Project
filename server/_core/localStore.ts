@@ -437,6 +437,68 @@ export const localStore = {
     return { id };
   },
 
+  createOffTargetSitesBatch(
+    items: Array<{
+      candidateId: number;
+      projectId: number;
+      chromosome: string;
+      position: number;
+      strand?: string;
+      mismatchCount: number;
+      mismatchPositions?: number[];
+      pamSequence?: string;
+      cleavageProbability?: number;
+      severity?: "safe" | "caution" | "risk" | "critical";
+      genomicContext?: string;
+      isInCodingRegion?: boolean;
+    }>
+  ) {
+    const ids: number[] = [];
+    for (const input of items) {
+      const id = store.nextIds.offTargetSites++;
+      store.offTargetSites.push({
+        id,
+        candidateId: input.candidateId,
+        projectId: input.projectId,
+        chromosome: input.chromosome.slice(0, 8),
+        position: input.position,
+        strand: (input.strand || "+").slice(0, 1),
+        mismatchCount: input.mismatchCount,
+        mismatchPositions: input.mismatchPositions || null,
+        pamSequence: (input.pamSequence || "NGG").slice(0, 3),
+        cleavageProbability: input.cleavageProbability ?? 0,
+        severity: input.severity || "safe",
+        genomicContext: input.genomicContext ? input.genomicContext.slice(0, 128) : null,
+        isInCodingRegion: input.isInCodingRegion ? 1 : 0,
+      });
+      ids.push(id);
+    }
+    persist();
+    return ids;
+  },
+
+  updateCandidateOffTargetSummariesBatch(
+    projectId: number,
+    summaries: Array<{
+      candidateId: number;
+      totalOfftargetSites: number;
+      offTargetRisk: "low" | "medium" | "high" | "unassessed";
+      seedMismatchCount: number;
+    }>
+  ) {
+    const byId = new Map(summaries.map((s) => [s.candidateId, s]));
+    for (const cand of store.grnaCandidates) {
+      if (cand.projectId !== projectId) continue;
+      const summary = byId.get(cand.id);
+      if (summary) {
+        cand.totalOfftargetSites = summary.totalOfftargetSites;
+        cand.offTargetRisk = summary.offTargetRisk;
+        cand.seedMismatchCount = summary.seedMismatchCount;
+      }
+    }
+    persist();
+  },
+
   getCandidateOffTargets(candidateId: number, projectId: number) {
     return store.offTargetSites
       .filter((o) => o.candidateId === candidateId && o.projectId === projectId)
