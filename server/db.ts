@@ -450,6 +450,39 @@ export async function createPipelineStage(input: {
   return { id: newStage.id };
 }
 
+export async function createPipelineStagesBatch(
+  inputs: Array<{
+    projectId: number;
+    stageName: string;
+    stageOrder: number;
+    inputSummary?: string;
+    outputSummary?: string;
+    outputData?: Record<string, unknown>;
+  }>
+) {
+  if (inputs.length === 0) return [];
+  const db = await getDb();
+  if (!db) return localStore.createPipelineStagesBatch(inputs);
+
+  const inserted = await db
+    .insert(pipelineStages)
+    .values(
+      inputs.map((input) => ({
+        projectId: input.projectId,
+        stageName: input.stageName as any,
+        status: "pending" as const,
+        stageOrder: input.stageOrder,
+        inputSummary: input.inputSummary || null,
+        outputSummary: input.outputSummary || null,
+        outputData: input.outputData || null,
+        startedAt: null,
+      }))
+    )
+    .$returningId();
+
+  return inserted.map((row) => ({ id: row.id }));
+}
+
 export async function updatePipelineStage(stageId: number, update: {
   status?: "pending" | "running" | "complete" | "partial" | "error";
   outputSummary?: string;

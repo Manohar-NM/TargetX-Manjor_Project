@@ -6,6 +6,8 @@ import os from "os";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { registerStorageProxy } from "./storageProxy";
+import { registerPipelineEventRoutes } from "../pipeline/pipelineEvents";
+import { shutdownMlWorker, warmUpMlWorker } from "../pipeline/mlPredictor";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
@@ -51,6 +53,7 @@ async function startServer() {
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
   registerStorageProxy(app);
   registerOAuthRoutes(app);
+  registerPipelineEventRoutes(app);
 
   // Direct health check endpoints for cloud load balancers and container orchestrators
   app.get(["/health", "/api/health"], (_req, res) => {
@@ -107,7 +110,16 @@ async function startServer() {
         console.log(`  Network: http://${networkIp}:${port}/`);
       }
     }
+
+    // Warm persistent Python ML worker asynchronously in background without blocking HTTP startup
+    void warmUpMlWorker();
   });
+
+  const handleShutdown = () => {
+    shutdownMlWorker();
+  };
+  process.once("SIGTERM", handleShutdown);
+  process.once("SIGINT", handleShutdown);
 }
 
 startServer().catch(console.error);

@@ -267,6 +267,23 @@ function truncateSequencePreview(raw?: string | null, max = 38): string {
   return cleaned.length > max ? `${cleaned.slice(0, max)}... (${cleaned.length} chars)` : cleaned;
 }
 
+export interface CatchUpTransition {
+  nextStageOrder: number;
+  mode: "idle" | "snap" | "step";
+  isCatchingUp: boolean;
+  pendingCatchUpCount: number;
+}
+
+export interface CumulativeStageSummaryCard {
+  order: number;
+  badge: string;
+  title: string;
+  metric: string;
+  detail: string;
+  status: string;
+  tone: "default" | "teal" | "amber" | "rose";
+}
+
 /**
  * Computes which stage should automatically receive studio focus based strictly on persisted stage state.
  */
@@ -292,6 +309,218 @@ export function selectAutoFocusStageOrder(
   if (lastDone) return Math.min(lastDone.stageOrder + 1, 7);
 
   return 0;
+}
+
+/**
+ * Computes sequential UI catch-up stepping when fast deterministic stages (Stages 1-4)
+ * complete between polling intervals before Stage 5+ Python ML begins.
+ * Never fabricates backend state or slows backend execution.
+ */
+export function computeCatchUpStageTransition(input: {
+  currentOrder: number;
+  targetOrder: number;
+  overallStatus: PipelineProgressSummary["overallStatus"];
+  followLiveStage: boolean;
+  hasObservedLiveRun: boolean;
+}): CatchUpTransition {
+  const current = Math.max(0, Math.min(7, input.currentOrder));
+  const target = Math.max(0, Math.min(7, input.targetOrder));
+
+  if (!input.followLiveStage) {
+    return {
+      nextStageOrder: current,
+      mode: "idle",
+      isCatchingUp: false,
+      pendingCatchUpCount: 0,
+    };
+  }
+
+  // Always reveal failures immediately
+  if (input.overallStatus === "error") {
+    return {
+      nextStageOrder: target,
+      mode: current === target ? "idle" : "snap",
+      isCatchingUp: false,
+      pendingCatchUpCount: 0,
+    };
+  }
+
+  // Opening an already-finished historical run snaps directly without replaying stages
+  if (!input.hasObservedLiveRun && input.overallStatus !== "running") {
+    return {
+      nextStageOrder: target,
+      mode: current === target ? "idle" : "snap",
+      isCatchingUp: false,
+      pendingCatchUpCount: 0,
+    };
+  }
+
+  if (target <= current) {
+    return {
+      nextStageOrder: target,
+      mode: current === target ? "idle" : "snap",
+      isCatchingUp: false,
+      pendingCatchUpCount: 0,
+    };
+  }
+
+  return {
+    nextStageOrder: Math.min(current + 1, target),
+    mode: "step",
+    isCatchingUp: true,
+    pendingCatchUpCount: target - current,
+  };
+}
+
+/**
+ * Builds an always-visible 4-card cumulative biological summary for Stages 1-4
+ * so key inputs, gene locus status, PAM hits, and validated gRNA counts stay visible
+ * when focus advances to long-running Stage 5-8 ML steps.
+ */
+export function buildCumulativeStageSummaryCards(
+  stagesData: PipelineStageRecordLike[] | undefined | null,
+  projectData?: StudioProjectLike | null,
+  candidateCount = 0
+): CumulativeStageSummaryCard[] {
+  const map = new Map<number, PipelineStageRecordLike>();
+  for (const s of stagesData || []) {
+    map.set(s.stageOrder, s);
+  }
+
+  const s0 = map.get(0);
+  const s1 = map.get(1);
+  const s2 = map.get(2);
+  const s3 = map.get(3);
+
+  const d0 = asRecord(s0?.outputData);
+  const d1 = asRecord(s1?.outputData);
+  const d2 = asRecord(s2?.outputData);
+  const d3 = asRecord(s3?.outputData);
+
+  const s0Status = s0?.status || "pending";
+  const seqLen = d0.length ?? projectData?.targetSequence?.length;
+  const targetLabel =
+    typeof d0.gene === "string"
+      ? d0.gene
+      : d0.mode === "sequence"
+        ? "DNA Sequence"
+        : projectData?.targetGene || "Target";
+
+  const s1Status = s1?.status || "pending";
+  const s1Verified = d1.genomicCoordinatesVerified === true;
+
+  const s2Status = s2?.status || "pending";
+  const totalPam = typeof d2.totalPamCount === "number" ? d2.totalPamCount : null;
+  const fwdPam = typeof d2.forwardCount === "number" ? d2.forwardCount : 0;
+  const revPam = typeof d2.reverseCount === "number" ? d2.reverseCount : 0;
+
+  const s3Status = s3?.status || "pending";
+  const validGuides =
+    typeof d3.candidateCount === "number"
+      ? d3.candidateCount
+      : s3Status === "complete"
+        ? candidateCount
+        : null;
+  const initialGuides =
+    typeof d3.initialCdsCandidates === "number" ? d3.initialCdsCandidates : validGuides;
+  const rejJunction =
+    typeof d3.rejectedExonJunctionCount === "number" ? d3.rejectedExonJunctionCount : 0;
+  const rejAlign =
+    typeof d3.rejectedAlignmentCount === "number" ? d3.rejectedAlignmentCount : 0;
+  const rejTotal = rejJunction + rejAlign;
+
+  return [
+    {
+      order: 0,
+      badge: "01",
+      title: "Input & Sanitization",
+      metric:
+        s0Status === "complete"
+          ? seqLen
+            ? `${targetLabel} (${seqLen} bp)`
+            : String(targetLabel)
+          : s0Status === "error"
+            ? "Invalid Input"
+            : s0Status === "running"
+              ? "Parsing..."
+              : "Pending",
+      detail:
+        s0Status === "complete"
+          ? `${d0.organism || projectData?.organism || "Custom"} · ${String(d0.mode || projectData?.inputMode || "sequence").toUpperCase()}`
+          : s0?.outputSummary || "Awaiting validation",
+      status: s0Status,
+      tone: s0Status === "error" ? "rose" : s0Status === "complete" ? "teal" : "default",
+    },
+    {
+      order: 1,
+      badge: "02",
+      title: "Gene & Exon Map",
+      metric:
+        s1Status === "complete"
+          ? s1Verified
+            ? `${d1.exonCount ?? "?"} Exons Verified`
+            : "Coords Unverified"
+          : s1Status === "running"
+            ? "Resolving..."
+            : "Pending",
+      detail:
+        s1Status === "complete"
+          ? String(d1.msuLocusId || d1.symbol || d1.locus || "Sequence-relative")
+          : "MSU / RAP-DB / assembly lookup",
+      status: s1Status,
+      tone:
+        s1Status === "error"
+          ? "rose"
+          : s1Status === "complete"
+            ? s1Verified
+              ? "teal"
+              : "amber"
+            : "default",
+    },
+    {
+      order: 2,
+      badge: "03",
+      title: "Dual-Strand PAMs",
+      metric:
+        s2Status === "complete" && totalPam !== null
+          ? `${totalPam} NGG Sites`
+          : s2Status === "running"
+            ? "Scanning..."
+            : "Pending",
+      detail:
+        s2Status === "complete" && totalPam !== null
+          ? `+${fwdPam} sense (+) / -${revPam} antisense (-)`
+          : "5'-NGG-3' & 5'-CCN-3' motifs",
+      status: s2Status,
+      tone:
+        s2Status === "error"
+          ? "rose"
+          : s2Status === "complete"
+            ? totalPam === 0
+              ? "amber"
+              : "teal"
+            : "default",
+    },
+    {
+      order: 3,
+      badge: "04",
+      title: "gRNA Candidates",
+      metric:
+        s3Status === "complete" && validGuides !== null
+          ? `${validGuides} Validated`
+          : s3Status === "running"
+            ? "Filtering..."
+            : "Pending",
+      detail:
+        s3Status === "complete" && validGuides !== null
+          ? rejTotal > 0 && initialGuides !== null
+            ? `${initialGuides} scanned · ${rejTotal} rejected`
+            : "0 exon-junction rejections"
+          : "20-nt spacers & exon boundary check",
+      status: s3Status,
+      tone: s3Status === "error" ? "rose" : s3Status === "complete" ? "teal" : "default",
+    },
+  ];
 }
 
 /**

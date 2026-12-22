@@ -17,7 +17,9 @@ import {
 } from "../client/src/lib/phase1DisplayHelpers";
 import {
   buildBiologicalHandoffSteps,
+  buildCumulativeStageSummaryCards,
   buildStageExecutionTrace,
+  computeCatchUpStageTransition,
   formatProjectRunId,
   resolveRequestedProjectId,
   selectAutoFocusStageOrder,
@@ -639,5 +641,142 @@ describe("TargetX Phase 4.9: Research Report Integrity & Scientific Consistency"
     expect(s5.operations.find((o) => o.id === "s4_deep")?.statusLabel).toBe("Warning");
     expect(s5.operations.find((o) => o.id === "s4_deep")?.resultText).toContain("Checkpoint missing");
     expect(s5.operations.find((o) => o.id === "s4_persist")?.resultText).toContain("192 candidate rows persisted");
+  });
+
+  it("computes sequential catch-up stepping for live runs and cumulative Stages 1-4 summary cards", () => {
+    // 1. Live execution jumps from Stage 1 (0) -> Stage 5 (4) in backend: UI must step 0 -> 1 -> 2 -> 3 -> 4
+    expect(
+      computeCatchUpStageTransition({
+        currentOrder: 0,
+        targetOrder: 4,
+        overallStatus: "running",
+        followLiveStage: true,
+        hasObservedLiveRun: true,
+      })
+    ).toEqual({
+      nextStageOrder: 1,
+      mode: "step",
+      isCatchingUp: true,
+      pendingCatchUpCount: 4,
+    });
+
+    // Continues stepping one stage at a time while Stages 2-4 catch up
+    expect(
+      computeCatchUpStageTransition({
+        currentOrder: 2,
+        targetOrder: 4,
+        overallStatus: "running",
+        followLiveStage: true,
+        hasObservedLiveRun: true,
+      })
+    ).toEqual({
+      nextStageOrder: 3,
+      mode: "step",
+      isCatchingUp: true,
+      pendingCatchUpCount: 2,
+    });
+
+    // Settles cleanly on Stage 5 (4) once caught up
+    expect(
+      computeCatchUpStageTransition({
+        currentOrder: 4,
+        targetOrder: 4,
+        overallStatus: "running",
+        followLiveStage: true,
+        hasObservedLiveRun: true,
+      })
+    ).toEqual({
+      nextStageOrder: 4,
+      mode: "idle",
+      isCatchingUp: false,
+      pendingCatchUpCount: 0,
+    });
+
+    // 2. Opening an already-completed historical run snaps straight to Stage 8 without replay
+    expect(
+      computeCatchUpStageTransition({
+        currentOrder: 0,
+        targetOrder: 7,
+        overallStatus: "complete",
+        followLiveStage: true,
+        hasObservedLiveRun: false,
+      })
+    ).toEqual({
+      nextStageOrder: 7,
+      mode: "snap",
+      isCatchingUp: false,
+      pendingCatchUpCount: 0,
+    });
+
+    // 3. Backend error snaps immediately so the failure is surfaced without delay
+    expect(
+      computeCatchUpStageTransition({
+        currentOrder: 1,
+        targetOrder: 4,
+        overallStatus: "error",
+        followLiveStage: true,
+        hasObservedLiveRun: true,
+      })
+    ).toEqual({
+      nextStageOrder: 4,
+      mode: "snap",
+      isCatchingUp: false,
+      pendingCatchUpCount: 0,
+    });
+
+    // 4. Manual pin suppresses auto-advance
+    expect(
+      computeCatchUpStageTransition({
+        currentOrder: 2,
+        targetOrder: 5,
+        overallStatus: "running",
+        followLiveStage: false,
+        hasObservedLiveRun: true,
+      })
+    ).toEqual({
+      nextStageOrder: 2,
+      mode: "idle",
+      isCatchingUp: false,
+      pendingCatchUpCount: 0,
+    });
+
+    // 5. Cumulative Stages 1-4 summary cards read persisted backend outputs accurately
+    const cards = buildCumulativeStageSummaryCards(
+      [
+        {
+          stageOrder: 0,
+          stageName: "ai_understanding",
+          status: "complete",
+          outputData: { mode: "gene", gene: "OsbZIP23", organism: "Oryza sativa", length: 1074 },
+        },
+        {
+          stageOrder: 1,
+          stageName: "gene_id",
+          status: "complete",
+          outputData: { symbol: "OsbZIP23", msuLocusId: "LOC_Os02g52780", exonCount: 3, genomicCoordinatesVerified: true },
+        },
+        {
+          stageOrder: 2,
+          stageName: "pam_detection",
+          status: "complete",
+          outputData: { totalPamCount: 200, forwardCount: 123, reverseCount: 77 },
+        },
+        {
+          stageOrder: 3,
+          stageName: "grna_generation",
+          status: "complete",
+          outputData: { initialCdsCandidates: 200, rejectedExonJunctionCount: 8, candidateCount: 192 },
+        },
+      ],
+      { organism: "Oryza sativa", inputMode: "gene" },
+      192
+    );
+    expect(cards).toHaveLength(4);
+    expect(cards[0]?.metric).toBe("OsbZIP23 (1074 bp)");
+    expect(cards[1]?.metric).toBe("3 Exons Verified");
+    expect(cards[2]?.metric).toBe("200 NGG Sites");
+    expect(cards[2]?.detail).toBe("+123 sense (+) / -77 antisense (-)");
+    expect(cards[3]?.metric).toBe("192 Validated");
+    expect(cards[3]?.detail).toBe("200 scanned · 8 rejected");
   });
 });

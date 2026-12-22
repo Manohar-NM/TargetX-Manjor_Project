@@ -36,6 +36,18 @@ const PROJECT_ROOT = resolveProjectRoot();
 const PYTHON_RUNNER_PATH = path.resolve(PROJECT_ROOT, "server", "ml", "predict_rf.py");
 const DEEPSPCAS9_RUNNER_PATH = path.resolve(PROJECT_ROOT, "server", "ml", "predict_deepspcas9.py");
 const SHAP_RUNNER_PATH = path.resolve(PROJECT_ROOT, "server", "ml", "predict_shap.py");
+const WORKER_RUNNER_PATH = path.resolve(PROJECT_ROOT, "server", "ml", "ml_worker.py");
+
+function buildMlSubprocessEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PYTHONUNBUFFERED: "1",
+    OMP_NUM_THREADS: process.env.OMP_NUM_THREADS || "1",
+    MKL_NUM_THREADS: process.env.MKL_NUM_THREADS || "1",
+    OPENBLAS_NUM_THREADS: process.env.OPENBLAS_NUM_THREADS || "1",
+    NUMEXPR_NUM_THREADS: process.env.NUMEXPR_NUM_THREADS || "1",
+  };
+}
 
 let cachedPythonResolution: { cacheKey: string; binary: string } | null = null;
 
@@ -145,6 +157,222 @@ export function resolvePythonBinary(overridePath?: string): string {
 
 export function getPythonBinary(overridePath?: string): string {
   return resolvePythonBinary(overridePath);
+}
+
+/* ──────────────────────────────────────────────────────────────────────────────
+   Warm Persistent Python ML Worker (Eliminates Repeated Cold-Starts)
+   ────────────────────────────────────────────────────────────────────────────── */
+type WorkerTaskType = "warmup" | "tree" | "deepspcas9" | "shap";
+
+interface PendingWorkerRequest {
+  resolve: (data: any) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const isTestProcess = Boolean(process.env.VITEST || process.env.NODE_ENV === "test");
+let workerEnabled = !isTestProcess && process.env.TARGETX_DISABLE_ML_WORKER !== "true";
+let workerChild: ReturnType<typeof spawn> | null = null;
+let workerReadyPromise: Promise<void> | null = null;
+let workerStdoutRemainder = "";
+let workerReqSeq = 0;
+let workerWarmInfo: Record<string, unknown> | null = null;
+const workerPending = new Map<string, PendingWorkerRequest>();
+
+export function enableMlWorker(): void {
+  workerEnabled = true;
+}
+
+export function disableMlWorker(): void {
+  workerEnabled = false;
+  shutdownMlWorker();
+}
+
+export function getMlWorkerStatus() {
+  return {
+    enabled: workerEnabled,
+    running: Boolean(workerChild && !workerChild.killed),
+    pendingCount: workerPending.size,
+    warmInfo: workerWarmInfo,
+  };
+}
+
+export function shutdownMlWorker(): void {
+  const child = workerChild;
+  workerChild = null;
+  workerReadyPromise = null;
+  workerStdoutRemainder = "";
+  workerWarmInfo = null;
+  for (const [, pending] of Array.from(workerPending.entries())) {
+    clearTimeout(pending.timer);
+    pending.reject(new Error("ML worker shut down"));
+  }
+  workerPending.clear();
+  if (child && !child.killed) {
+    try {
+      child.stdin?.end();
+      child.kill();
+    } catch {}
+  }
+}
+
+function failAllPendingWorkerRequests(reason: string): void {
+  for (const [, pending] of Array.from(workerPending.entries())) {
+    clearTimeout(pending.timer);
+    pending.reject(new Error(reason));
+  }
+  workerPending.clear();
+}
+
+function ensurePersistentWorkerReady(): Promise<void> {
+  if (!workerEnabled || !fs.existsSync(WORKER_RUNNER_PATH)) {
+    return Promise.reject(new Error("Persistent ML worker disabled or missing"));
+  }
+  if (workerReadyPromise && workerChild && !workerChild.killed) {
+    return workerReadyPromise;
+  }
+
+  const pythonBin = getPythonBinary();
+  const child = spawn(pythonBin, [WORKER_RUNNER_PATH], {
+    cwd: PROJECT_ROOT,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: buildMlSubprocessEnv(),
+  });
+  workerChild = child;
+  workerStdoutRemainder = "";
+
+  workerReadyPromise = new Promise<void>((resolveReady, rejectReady) => {
+    let settledReady = false;
+    const readyTimer = setTimeout(() => {
+      if (!settledReady) {
+        settledReady = true;
+        shutdownMlWorker();
+        rejectReady(new Error("Persistent ML worker startup timed out"));
+      }
+    }, 30000);
+
+    child.stdin?.on("error", () => {});
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      workerStdoutRemainder += chunk.toString("utf8");
+      let nlIdx = workerStdoutRemainder.indexOf("\n");
+      while (nlIdx !== -1) {
+        const line = workerStdoutRemainder.slice(0, nlIdx).trim();
+        workerStdoutRemainder = workerStdoutRemainder.slice(nlIdx + 1);
+        if (line === "__WORKER_READY__") {
+          if (!settledReady) {
+            settledReady = true;
+            clearTimeout(readyTimer);
+            resolveReady();
+          }
+        } else if (line.length > 0) {
+          try {
+            const msg = JSON.parse(line);
+            const reqId = typeof msg.reqId === "string" ? msg.reqId : null;
+            if (reqId && workerPending.has(reqId)) {
+              const entry = workerPending.get(reqId)!;
+              workerPending.delete(reqId);
+              clearTimeout(entry.timer);
+              if (msg.ok) {
+                entry.resolve(msg.data);
+              } else {
+                entry.reject(new Error(msg.error || "ML worker returned error"));
+              }
+            }
+          } catch {
+            // Ignore malformed NDJSON line
+          }
+        }
+        nlIdx = workerStdoutRemainder.indexOf("\n");
+      }
+    });
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      const txt = chunk.toString("utf8").trim();
+      if (txt) console.warn(`[ML Worker stderr] ${txt}`);
+    });
+
+    child.on("error", (err) => {
+      if (!settledReady) {
+        settledReady = true;
+        clearTimeout(readyTimer);
+        rejectReady(err);
+      }
+      workerChild = null;
+      workerReadyPromise = null;
+      failAllPendingWorkerRequests(`Worker process error: ${err.message}`);
+    });
+
+    child.on("close", (code) => {
+      if (!settledReady) {
+        settledReady = true;
+        clearTimeout(readyTimer);
+        rejectReady(new Error(`Worker exited early with code ${code}`));
+      }
+      if (workerChild === child) {
+        workerChild = null;
+        workerReadyPromise = null;
+      }
+      failAllPendingWorkerRequests(`Worker exited with code ${code}`);
+    });
+  });
+
+  return workerReadyPromise;
+}
+
+async function runPersistentWorkerTask(
+  task: WorkerTaskType,
+  payload: unknown,
+  extras: { modelsDir?: string; checkpointPath?: string } = {},
+  timeoutMs: number = 60000
+): Promise<any> {
+  await ensurePersistentWorkerReady();
+  const child = workerChild;
+  if (!child || !child.stdin || child.killed) {
+    throw new Error("Persistent ML worker unavailable after ready check");
+  }
+
+  const reqId = `wreq_${++workerReqSeq}_${Date.now()}`;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      workerPending.delete(reqId);
+      // Reset stuck worker cleanly so future requests start fresh
+      shutdownMlWorker();
+      reject(new Error(`ML worker task '${task}' timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    workerPending.set(reqId, { resolve, reject, timer });
+
+    try {
+      const wire = JSON.stringify({
+        reqId,
+        task,
+        payload,
+        modelsDir: extras.modelsDir,
+        checkpointPath: extras.checkpointPath,
+      });
+      child.stdin!.write(`${wire}\n`);
+    } catch (writeErr) {
+      workerPending.delete(reqId);
+      clearTimeout(timer);
+      reject(writeErr as Error);
+    }
+  });
+}
+
+export async function warmUpMlWorker(): Promise<Record<string, unknown> | null> {
+  try {
+    enableMlWorker();
+    const res = await runPersistentWorkerTask("warmup", [], {}, 45000);
+    workerWarmInfo = res;
+    console.log(
+      `[ML Worker] Warmed up in memory: tree=[${(res?.treeModelsLoaded || []).join(",")}], shap=[${(res?.shapExplainersLoaded || []).join(",")}], deepSpCas9=${Boolean(res?.deepSpCas9Loaded)}`
+    );
+    return res;
+  } catch (err) {
+    console.warn("[ML Worker] Warm-up skipped (will use subprocess fallback):", (err as Error).message);
+    return null;
+  }
 }
 
 export interface Candidate30merInput {
@@ -264,11 +492,80 @@ function createFallbackBatch(inputs: Candidate30merInput[], status: string) {
   return { rfMap, xgbMap, lgbMap, ensMap, details };
 }
 
+function mapTreeParsedResult(
+  parsed: any,
+  duration: number,
+  exitCode: number | null,
+  stderrText: string
+): MlPredictionBatchResult {
+  const scoreMap = new Map<string, number | null>();
+  const xgbMap = new Map<string, number | null>();
+  const lgbMap = new Map<string, number | null>();
+  const ensMap = new Map<string, number | null>();
+  const details: MlPredictionItem[] = [];
+
+  for (const item of parsed.predictions) {
+    const rf = typeof item.randomForestScore === "number" ? item.randomForestScore : null;
+    const xgb = typeof item.xgboostScore === "number" ? item.xgboostScore : null;
+    const lgb = typeof item.lightgbmScore === "number" ? item.lightgbmScore : null;
+    const ens = typeof item.ensembleScore === "number" ? item.ensembleScore : null;
+
+    scoreMap.set(item.id, rf);
+    xgbMap.set(item.id, xgb);
+    lgbMap.set(item.id, lgb);
+    ensMap.set(item.id, ens);
+
+    details.push({
+      id: item.id,
+      randomForestScore: rf,
+      xgboostScore: xgb,
+      lightgbmScore: lgb,
+      ensembleScore: ens,
+      status: item.status || "ok",
+    });
+  }
+
+  const batchStatus: BatchInferenceStatus =
+    parsed.status === "success"
+      ? "success"
+      : parsed.status === "partial"
+        ? "partial"
+        : "error";
+  const failedModels: Record<string, string> =
+    parsed.failedModels && typeof parsed.failedModels === "object" ? parsed.failedModels : {};
+  const errorDetail =
+    parsed.message ||
+    (Object.keys(failedModels).length > 0
+      ? Object.entries(failedModels)
+          .map(([k, v]) => `${k}: ${v}`)
+          .join("; ")
+      : exitCode !== 0 && exitCode !== null
+        ? stderrText.trim() || `Process exited with code ${exitCode}`
+        : undefined);
+
+  return {
+    success: batchStatus === "success",
+    status: batchStatus,
+    model: parsed.model || "random_forest_efficiency_v1.joblib",
+    models: parsed.models,
+    failedModels,
+    scores: scoreMap,
+    xgboostScores: xgbMap,
+    lightgbmScores: lgbMap,
+    ensembleScores: ensMap,
+    details,
+    predictions: details,
+    error: errorDetail,
+    inferenceTimeMs: duration,
+  };
+}
+
 /**
  * Executes asynchronous batch inference for gRNA 30-mers using multi-model
  * architecture (Random Forest, XGBoost, LightGBM).
  *
- * - Non-blocking: Uses child_process.spawn and promises
+ * - Prefers warm persistent Python worker when standard runtime applies
+ * - Non-blocking: Uses child_process.spawn / NDJSON pipe and promises
  * - Enforces timeout: Terminates subprocess if execution exceeds timeoutMs
  * - Graceful degradation: Returns null scores with error status if Python is unavailable
  *   or fails, ensuring the primary pipeline and heuristic scores never crash.
@@ -297,6 +594,22 @@ export async function predictRandomForestScores(
     };
   }
 
+  if (workerEnabled && !options.pythonPath) {
+    try {
+      const parsed = await runPersistentWorkerTask(
+        "tree",
+        inputs,
+        { modelsDir: options.modelsDir },
+        timeoutMs
+      );
+      if (parsed && Array.isArray(parsed.predictions)) {
+        return mapTreeParsedResult(parsed, Date.now() - startTime, 0, "");
+      }
+    } catch (workerErr) {
+      console.warn("[ML Predictor] Persistent worker fallback to subprocess:", (workerErr as Error).message);
+    }
+  }
+
   return new Promise((resolve) => {
     let stdoutBuffer = "";
     let stderrBuffer = "";
@@ -310,7 +623,7 @@ export async function predictRandomForestScores(
     const child = spawn(pythonBin, args, {
       cwd: PROJECT_ROOT,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, PYTHONUNBUFFERED: "1" },
+      env: buildMlSubprocessEnv(),
     });
     child.stdin.on("error", () => {});
 
@@ -397,66 +710,7 @@ export async function predictRandomForestScores(
         }
 
         if (parsed && Array.isArray(parsed.predictions)) {
-          const scoreMap = new Map<string, number | null>();
-          const xgbMap = new Map<string, number | null>();
-          const lgbMap = new Map<string, number | null>();
-          const ensMap = new Map<string, number | null>();
-          const details: MlPredictionItem[] = [];
-
-          for (const item of parsed.predictions) {
-            const rf = typeof item.randomForestScore === "number" ? item.randomForestScore : null;
-            const xgb = typeof item.xgboostScore === "number" ? item.xgboostScore : null;
-            const lgb = typeof item.lightgbmScore === "number" ? item.lightgbmScore : null;
-            const ens = typeof item.ensembleScore === "number" ? item.ensembleScore : null;
-
-            scoreMap.set(item.id, rf);
-            xgbMap.set(item.id, xgb);
-            lgbMap.set(item.id, lgb);
-            ensMap.set(item.id, ens);
-
-            details.push({
-              id: item.id,
-              randomForestScore: rf,
-              xgboostScore: xgb,
-              lightgbmScore: lgb,
-              ensembleScore: ens,
-              status: item.status || "ok",
-            });
-          }
-
-          const batchStatus: BatchInferenceStatus =
-            parsed.status === "success"
-              ? "success"
-              : parsed.status === "partial"
-                ? "partial"
-                : "error";
-          const failedModels: Record<string, string> =
-            parsed.failedModels && typeof parsed.failedModels === "object" ? parsed.failedModels : {};
-          const errorDetail =
-            parsed.message ||
-            (Object.keys(failedModels).length > 0
-              ? Object.entries(failedModels)
-                  .map(([k, v]) => `${k}: ${v}`)
-                  .join("; ")
-              : code !== 0
-                ? stderrBuffer.trim() || `Process exited with code ${code}`
-                : undefined);
-
-          resolve({
-            success: batchStatus === "success",
-            status: batchStatus,
-            model: parsed.model || "random_forest_efficiency_v1.joblib",
-            models: parsed.models,
-            failedModels,
-            scores: scoreMap,
-            xgboostScores: xgbMap,
-            lightgbmScores: lgbMap,
-            ensembleScores: ensMap,
-            details,
-            predictions: details,
-            error: errorDetail,
-            inferenceTimeMs: duration,
-          });
+          resolve(mapTreeParsedResult(parsed, duration, code, stderrBuffer));
           return;
         }
 
@@ -590,13 +844,53 @@ function createDeepSpCas9FallbackBatch(inputs: Candidate30merInput[], status: st
   return { scoreMap, details };
 }
 
+function mapDeepSpCas9ParsedResult(
+  parsed: any,
+  duration: number,
+  exitCode: number | null,
+  stderrText: string
+): DeepSpCas9BatchResult {
+  const scoreMap = new Map<string, number | null>();
+  const details: DeepSpCas9PredictionItem[] = [];
+
+  for (const item of parsed.predictions) {
+    const score = typeof item.deepSpCas9Score === "number" ? item.deepSpCas9Score : null;
+    scoreMap.set(item.id, score);
+    details.push({
+      id: item.id,
+      sequence30: item.sequence30,
+      deepSpCas9Score: score,
+      status: item.status || (score !== null ? "ok" : "unavailable"),
+      error: item.error,
+    });
+  }
+
+  const deepStatus: BatchInferenceStatus =
+    parsed.status === "success"
+      ? "success"
+      : parsed.status === "partial"
+        ? "partial"
+        : "error";
+
+  return makeDeepSpCas9Result(
+    deepStatus === "success",
+    parsed.model || "deepspcas9_cnn_v2.pt",
+    scoreMap,
+    details,
+    parsed.error || (exitCode !== 0 && exitCode !== null ? stderrText.trim() : undefined),
+    duration,
+    deepStatus
+  );
+}
+
 /**
  * Executes asynchronous batch inference for gRNA 30-mers using the DeepSpCas9 v2
  * research model (Kim et al., 2019, HEK293T physical indel frequency predictor).
  *
+ * - Prefers warm persistent Python worker when standard runtime applies
  * - Standalone research track: Completely isolated from primary tree ensemble
- * - Non-blocking: Uses child_process.spawn and promises
- * - Strict timeout: Enforces 30-second execution window
+ * - Non-blocking: Uses child_process.spawn / NDJSON pipe and promises
+ * - Strict timeout: Enforces configured execution window
  * - Zero score fabrication: Returns explicit null for missing/failed predictions
  * - Error resilient: Primary pipeline continues unaffected if research model fails
  */
@@ -612,6 +906,25 @@ export async function predictDeepSpCas9Scores(
     return makeDeepSpCas9Result(true, "deepspcas9_cnn_v2.pt", new Map(), [], undefined, 0);
   }
 
+  if (workerEnabled && !options.pythonPath) {
+    try {
+      const parsed = await runPersistentWorkerTask(
+        "deepspcas9",
+        inputs,
+        { checkpointPath: options.checkpointPath },
+        timeoutMs
+      );
+      if (parsed && Array.isArray(parsed.predictions)) {
+        return mapDeepSpCas9ParsedResult(parsed, Date.now() - startTime, 0, "");
+      }
+    } catch (workerErr) {
+      console.warn(
+        "[DeepSpCas9 Predictor] Persistent worker fallback to subprocess:",
+        (workerErr as Error).message
+      );
+    }
+  }
+
   return new Promise((resolve) => {
     let stdoutBuffer = "";
     let stderrBuffer = "";
@@ -625,7 +938,7 @@ export async function predictDeepSpCas9Scores(
     const child = spawn(pythonBin, args, {
       cwd: PROJECT_ROOT,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, PYTHONUNBUFFERED: "1" },
+      env: buildMlSubprocessEnv(),
     });
     child.stdin.on("error", () => {});
 
@@ -697,39 +1010,7 @@ export async function predictDeepSpCas9Scores(
         }
 
         if (parsed && Array.isArray(parsed.predictions)) {
-          const scoreMap = new Map<string, number | null>();
-          const details: DeepSpCas9PredictionItem[] = [];
-
-          for (const item of parsed.predictions) {
-            const score = typeof item.deepSpCas9Score === "number" ? item.deepSpCas9Score : null;
-            scoreMap.set(item.id, score);
-            details.push({
-              id: item.id,
-              sequence30: item.sequence30,
-              deepSpCas9Score: score,
-              status: item.status || (score !== null ? "ok" : "unavailable"),
-              error: item.error,
-            });
-          }
-
-          const deepStatus: BatchInferenceStatus =
-            parsed.status === "success"
-              ? "success"
-              : parsed.status === "partial"
-                ? "partial"
-                : "error";
-
-          resolve(
-            makeDeepSpCas9Result(
-              deepStatus === "success",
-              parsed.model || "deepspcas9_cnn_v2.pt",
-              scoreMap,
-              details,
-              parsed.error || (code !== 0 ? stderrBuffer.trim() : undefined),
-              duration,
-              deepStatus
-            )
-          );
+          resolve(mapDeepSpCas9ParsedResult(parsed, duration, code, stderrBuffer));
           return;
         }
 
@@ -790,9 +1071,46 @@ export async function predictDeepSpCas9Scores(
   });
 }
 
+function mapShapParsedResult(
+  parsed: any,
+  inputCount: number,
+  duration: number,
+  exitCode: number | null,
+  stderrText: string
+): TreeShapBatchResult {
+  if (parsed && Array.isArray(parsed.explanations) && parsed.status !== "error") {
+    const st: BatchInferenceStatus = parsed.status === "partial" ? "partial" : "success";
+    return {
+      success: st === "success",
+      status: st,
+      attributionType: "tree_shap",
+      modelUsed: parsed.modelUsed || null,
+      weights: parsed.weights,
+      failedModels: parsed.failedModels,
+      explainedCount: parsed.explainedCount ?? 0,
+      totalCount: parsed.totalCount ?? inputCount,
+      explanations: parsed.explanations,
+      error: parsed.message,
+      inferenceTimeMs: duration,
+    };
+  }
+  return {
+    success: false,
+    status: "error",
+    attributionType: "unavailable",
+    modelUsed: null,
+    failedModels: parsed?.failedModels,
+    explainedCount: 0,
+    totalCount: inputCount,
+    explanations: parsed?.explanations || [],
+    error: parsed?.message || stderrText.trim() || `TreeSHAP failed with exit code ${exitCode}`,
+    inferenceTimeMs: duration,
+  };
+}
+
 /**
- * Executes genuine TreeSHAP attribution via `server/ml/predict_shap.py`
- * using `shap.TreeExplainer` over the boosted tree models.
+ * Executes genuine TreeSHAP attribution via `ml_worker.py` (when active)
+ * or `server/ml/predict_shap.py` using `shap.TreeExplainer` over the boosted tree models.
  */
 export async function predictTreeShapAttributions(
   inputs: Candidate30merInput[],
@@ -815,6 +1133,25 @@ export async function predictTreeShapAttributions(
     };
   }
 
+  if (workerEnabled && !options.pythonPath) {
+    try {
+      const parsed = await runPersistentWorkerTask(
+        "shap",
+        inputs,
+        { modelsDir: options.modelsDir },
+        timeoutMs
+      );
+      if (parsed && Array.isArray(parsed.explanations)) {
+        return mapShapParsedResult(parsed, inputs.length, Date.now() - startTime, 0, "");
+      }
+    } catch (workerErr) {
+      console.warn(
+        "[TreeSHAP Predictor] Persistent worker fallback to subprocess:",
+        (workerErr as Error).message
+      );
+    }
+  }
+
   return new Promise((resolve) => {
     let stdoutBuffer = "";
     let stderrBuffer = "";
@@ -828,7 +1165,7 @@ export async function predictTreeShapAttributions(
     const child = spawn(pythonBin, args, {
       cwd: PROJECT_ROOT,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, PYTHONUNBUFFERED: "1" },
+      env: buildMlSubprocessEnv(),
     });
     child.stdin.on("error", () => {});
 
@@ -883,35 +1220,7 @@ export async function predictTreeShapAttributions(
         const duration = Date.now() - startTime;
         try {
           const parsed = JSON.parse(stdoutBuffer);
-          if (parsed && Array.isArray(parsed.explanations) && parsed.status !== "error") {
-            const st: BatchInferenceStatus = parsed.status === "partial" ? "partial" : "success";
-            resolve({
-              success: st === "success",
-              status: st,
-              attributionType: "tree_shap",
-              modelUsed: parsed.modelUsed || null,
-              weights: parsed.weights,
-              failedModels: parsed.failedModels,
-              explainedCount: parsed.explainedCount ?? 0,
-              totalCount: parsed.totalCount ?? inputs.length,
-              explanations: parsed.explanations,
-              error: parsed.message,
-              inferenceTimeMs: duration,
-            });
-            return;
-          }
-          resolve({
-            success: false,
-            status: "error",
-            attributionType: "unavailable",
-            modelUsed: null,
-            failedModels: parsed?.failedModels,
-            explainedCount: 0,
-            totalCount: inputs.length,
-            explanations: parsed?.explanations || [],
-            error: parsed?.message || stderrBuffer.trim() || `TreeSHAP failed with exit code ${code}`,
-            inferenceTimeMs: duration,
-          });
+          resolve(mapShapParsedResult(parsed, inputs.length, duration, code, stderrBuffer));
         } catch {
           resolve({
             success: false,

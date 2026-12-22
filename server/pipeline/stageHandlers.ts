@@ -19,6 +19,7 @@ import {
   markCandidatesWithUnverifiedCoordinates,
   GenomicValidationReport,
 } from "./genomicValidator";
+import { emitPipelineEvent, serializeStageForEvent } from "./pipelineEvents";
 
 /**
  * TargetX Backend Pipeline Stage Handler — Real Genomic & ML Processing
@@ -34,6 +35,20 @@ import {
  * 8. Ranking & Final Report Generation
  */
 
+export type InitializedPipelineStageRecord = {
+  id: number;
+  projectId: number;
+  stageName: (typeof PIPELINE_STAGE_NAMES)[number] | string;
+  status: "pending" | "running" | "complete" | "partial" | "error";
+  stageOrder: number;
+  inputSummary: string | null;
+  outputSummary: string | null;
+  outputData: Record<string, unknown> | null;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  error: string | null;
+};
+
 export interface ExecutePipelineOptions {
   projectId: number;
   inputText: string;
@@ -42,6 +57,8 @@ export interface ExecutePipelineOptions {
   organism?: string;
   genome?: string;
   pamType?: string;
+  initialStages?: InitializedPipelineStageRecord[];
+  skipInitialRunningStatusUpdate?: boolean;
 }
 
 export interface GeneRecord {
@@ -203,13 +220,13 @@ export async function initializeProjectPipelineStages(projectId: number) {
     }));
   }
 
-  for (let i = 0; i < PIPELINE_STAGE_NAMES.length; i++) {
-    await db.createPipelineStage({
+  await db.createPipelineStagesBatch(
+    PIPELINE_STAGE_NAMES.map((stageName, i) => ({
       projectId,
-      stageName: PIPELINE_STAGE_NAMES[i],
+      stageName,
       stageOrder: i,
-    });
-  }
+    }))
+  );
 
   const created = await db.getPipelineStages(projectId);
   return created.map((s) => ({
@@ -263,6 +280,17 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
         if (!stage.startedAt) stage.startedAt = now;
         stage.completedAt = now;
       }
+
+      // Push real-time SSE update immediately (Stage 8 completion waits for DB persistence below)
+      if (index < 7 || status === "running" || status === "error") {
+        emitPipelineEvent({
+          type: "stage_update",
+          projectId,
+          stage: serializeStageForEvent(stage),
+          emittedAt: now.toISOString(),
+        });
+      }
+
       try {
         await db.updatePipelineStage(stage.id, {
           status,
@@ -280,28 +308,34 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
 
   try {
     // ── STAGE INITIALIZATION ──
-    try {
-      stages = await initializeProjectPipelineStages(projectId);
-    } catch (dbErr) {
-      console.warn(`[Pipeline Engine] DB stages initialization skipped (DB offline): ${(dbErr as Error).message}`);
-      stages = stageNames.map((name, i) => ({
-        id: i + 1,
-        projectId,
-        stageName: name,
-        status: "pending" as const,
-        stageOrder: i,
-        inputSummary: null,
-        outputSummary: null,
-        outputData: null,
-        startedAt: new Date(),
-        completedAt: null,
-        error: null,
-      }));
+    if (options.initialStages && options.initialStages.length === stageNames.length) {
+      stages = options.initialStages.map((s) => ({ ...s }));
+    } else {
+      try {
+        stages = await initializeProjectPipelineStages(projectId);
+      } catch (dbErr) {
+        console.warn(`[Pipeline Engine] DB stages initialization skipped (DB offline): ${(dbErr as Error).message}`);
+        stages = stageNames.map((name, i) => ({
+          id: i + 1,
+          projectId,
+          stageName: name,
+          status: "pending" as const,
+          stageOrder: i,
+          inputSummary: null,
+          outputSummary: null,
+          outputData: null,
+          startedAt: new Date(),
+          completedAt: null,
+          error: null,
+        }));
+      }
     }
 
-    try {
-      await db.updateProjectStatus(projectId, "running");
-    } catch {}
+    if (!options.skipInitialRunningStatusUpdate) {
+      try {
+        await db.updateProjectStatus(projectId, "running");
+      } catch {}
+    }
 
     // ── STAGE 1: AI Understanding & Input Sanitization ──
     await updateStage(0, "running", "Validating DNA input / parsing biological target objective...");
@@ -622,19 +656,6 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
       inferenceTimeMs: 0,
     };
 
-    if (candidatesWithContext.length > 0) {
-      try {
-        mlResults = await predictRandomForestScores(
-          candidatesWithContext.map((c) => ({ id: c.guideName, sequence30: c.sequence30! })),
-          { timeoutMs: 60000 }
-        );
-      } catch (mlErr) {
-        console.warn("[Pipeline Stage 5] ML predictor execution exception:", mlErr);
-        mlResults.error = (mlErr as Error).message;
-      }
-    }
-
-    // Execute DeepSpCas9 v2 research model inference (independent auxiliary HEK293T surrogate track)
     let deepSpCas9Results: DeepSpCas9BatchResult = {
       success: false,
       status: "error",
@@ -647,15 +668,119 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
     };
 
     if (candidatesWithContext.length > 0) {
-      try {
-        deepSpCas9Results = await predictDeepSpCas9Scores(
-          candidatesWithContext.map((c) => ({ id: c.guideName, sequence30: c.sequence30! })),
-          { timeoutMs: 60000 }
-        );
-      } catch (deepErr) {
-        console.warn("[Pipeline Stage 5] DeepSpCas9 research predictor execution exception:", deepErr);
-        deepSpCas9Results.error = (deepErr as Error).message;
-      }
+      const candidateInputs = candidatesWithContext.map((c) => ({
+        id: c.guideName,
+        sequence30: c.sequence30!,
+      }));
+
+      emitPipelineEvent({
+        type: "substage_update",
+        projectId,
+        stageOrder: 4,
+        operationId: "s4_rf",
+        status: "running",
+        resultText: `Scoring ${candidateInputs.length} eligible 30-mers...`,
+        emittedAt: new Date().toISOString(),
+      });
+      emitPipelineEvent({
+        type: "substage_update",
+        projectId,
+        stageOrder: 4,
+        operationId: "s4_deep",
+        status: "running",
+        resultText: `Evaluating ${candidateInputs.length} 30-mers via DeepSpCas9 v2...`,
+        emittedAt: new Date().toISOString(),
+      });
+
+      const treePromise = predictRandomForestScores(candidateInputs, { timeoutMs: 60000 })
+        .then((res) => {
+          mlResults = res;
+          const ok = res.status === "success" || res.status === "partial";
+          const failed = res.failedModels || {};
+          emitPipelineEvent({
+            type: "substage_update",
+            projectId,
+            stageOrder: 4,
+            operationId: "s4_rf",
+            status: failed.randomForest ? "warning" : ok ? "completed" : "failed",
+            resultText: failed.randomForest
+              ? `Warning: ${failed.randomForest}`
+              : `Completed in ${res.inferenceTimeMs}ms`,
+            emittedAt: new Date().toISOString(),
+          });
+          emitPipelineEvent({
+            type: "substage_update",
+            projectId,
+            stageOrder: 4,
+            operationId: "s4_gbr",
+            status: failed.xgboost ? "warning" : ok ? "completed" : "failed",
+            resultText: failed.xgboost
+              ? `Warning: ${failed.xgboost}`
+              : `Completed in ${res.inferenceTimeMs}ms`,
+            emittedAt: new Date().toISOString(),
+          });
+          emitPipelineEvent({
+            type: "substage_update",
+            projectId,
+            stageOrder: 4,
+            operationId: "s4_lgb",
+            status: failed.lightgbm ? "warning" : ok ? "completed" : "failed",
+            resultText: failed.lightgbm
+              ? `Warning: ${failed.lightgbm}`
+              : `Completed in ${res.inferenceTimeMs}ms`,
+            emittedAt: new Date().toISOString(),
+          });
+        })
+        .catch((mlErr) => {
+          console.warn("[Pipeline Stage 5] ML predictor execution exception:", mlErr);
+          mlResults.error = (mlErr as Error).message;
+          emitPipelineEvent({
+            type: "substage_update",
+            projectId,
+            stageOrder: 4,
+            operationId: "s4_rf",
+            status: "failed",
+            resultText: mlResults.error,
+            emittedAt: new Date().toISOString(),
+          });
+        });
+
+      const deepPromise = predictDeepSpCas9Scores(candidateInputs, { timeoutMs: 60000 })
+        .then((res) => {
+          deepSpCas9Results = res;
+          emitPipelineEvent({
+            type: "substage_update",
+            projectId,
+            stageOrder: 4,
+            operationId: "s4_deep",
+            status:
+              res.status === "success"
+                ? "completed"
+                : res.status === "partial"
+                  ? "warning"
+                  : "warning",
+            resultText:
+              res.status === "success"
+                ? `Completed in ${res.inferenceTimeMs}ms (${res.summary?.scored ?? 0}/${candidateInputs.length})`
+                : `Warning: ${res.error || res.status}`,
+            emittedAt: new Date().toISOString(),
+          });
+        })
+        .catch((deepErr) => {
+          console.warn("[Pipeline Stage 5] DeepSpCas9 research predictor execution exception:", deepErr);
+          deepSpCas9Results.error = (deepErr as Error).message;
+          emitPipelineEvent({
+            type: "substage_update",
+            projectId,
+            stageOrder: 4,
+            operationId: "s4_deep",
+            status: "warning",
+            resultText: deepSpCas9Results.error,
+            emittedAt: new Date().toISOString(),
+          });
+        });
+
+      await Promise.all([treePromise, deepPromise]);
     }
 
     // Attach genuine ML prediction results without fallback to heuristics
@@ -906,6 +1031,13 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
       try {
         await db.updateProjectStatus(projectId, "error");
       } catch {}
+      emitPipelineEvent({
+        type: "project_status",
+        projectId,
+        status: "error",
+        error: mlErrorSummary || "ML efficiency scoring failed across all models.",
+        emittedAt: new Date().toISOString(),
+      });
       console.error(`[Pipeline Engine] Stage 5 failed for project #${projectId}: ${mlErrorSummary}`);
       return {
         success: false,
@@ -1253,6 +1385,23 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
     try {
       await db.updateProjectStatus(projectId, "complete");
     } catch {}
+
+    // Notify live SSE clients only AFTER candidates, SHAP rows, report & project status are persisted
+    const finalStage = stages[7];
+    if (finalStage) {
+      emitPipelineEvent({
+        type: "stage_update",
+        projectId,
+        stage: serializeStageForEvent(finalStage),
+        emittedAt: new Date().toISOString(),
+      });
+    }
+    emitPipelineEvent({
+      type: "project_status",
+      projectId,
+      status: stage5Status === "partial" || stage7Status === "partial" ? "partial" : "complete",
+      emittedAt: new Date().toISOString(),
+    });
     console.log(`[Pipeline Engine] SUCCESS! Project #${projectId} analysis completed (${savedCandidates.length} candidates, Stage 5: ${stage5Status}).`);
 
     return {
@@ -1297,6 +1446,13 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
     try {
       await db.updateProjectStatus(projectId, "error");
     } catch {}
+    emitPipelineEvent({
+      type: "project_status",
+      projectId,
+      status: "error",
+      error: errMsg,
+      emittedAt: new Date().toISOString(),
+    });
     return {
       success: false,
       projectId,

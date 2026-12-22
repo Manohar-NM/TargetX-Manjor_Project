@@ -195,6 +195,39 @@ export const localStore = {
     return { id };
   },
 
+  createPipelineStagesBatch(
+    inputs: Array<{
+      projectId: number;
+      stageName: string;
+      stageOrder: number;
+      inputSummary?: string;
+      outputSummary?: string;
+      outputData?: Record<string, unknown>;
+    }>
+  ) {
+    const ids: Array<{ id: number }> = [];
+    for (const input of inputs) {
+      const id = store.nextIds.pipelineStages++;
+      const stage: PipelineStage = {
+        id,
+        projectId: input.projectId,
+        stageName: input.stageName as PipelineStage["stageName"],
+        status: "pending",
+        stageOrder: input.stageOrder,
+        inputSummary: input.inputSummary || null,
+        outputSummary: input.outputSummary || null,
+        outputData: input.outputData || null,
+        startedAt: null,
+        completedAt: null,
+        error: null,
+      };
+      store.pipelineStages.push(stage);
+      ids.push({ id });
+    }
+    persist();
+    return ids;
+  },
+
   updatePipelineStage(
     stageId: number,
     update: {

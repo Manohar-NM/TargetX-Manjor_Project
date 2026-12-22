@@ -19,11 +19,15 @@ import {
 } from "@/lib/phase1DisplayHelpers";
 import {
   buildBiologicalHandoffSteps,
+  buildCumulativeStageSummaryCards,
   buildStageExecutionTrace,
+  computeCatchUpStageTransition,
   formatProjectRunId,
   resolveRequestedProjectId,
   selectAutoFocusStageOrder,
+  type StageOperationStep,
 } from "@/lib/executionStudioHelpers";
+import { subscribeProjectPipelineStream, type StreamedStagePayload } from "@/lib/pipelineStream";
 import { trpc } from "@/lib/trpc";
 import {
   Brain,
@@ -75,10 +79,25 @@ export default function PipelineExecution({ params }: { params?: { projectId?: s
   const [workspaceExpanded, setWorkspaceExpanded] = useState<boolean>(true);
   const [showRawPayload, setShowRawPayload] = useState<boolean>(false);
   const [completionNotifiedId, setCompletionNotifiedId] = useState<number | null>(null);
+  const [hasObservedLiveRun, setHasObservedLiveRun] = useState<boolean>(false);
+  const [sseConnected, setSseConnected] = useState<boolean>(false);
+  const [liveSubstageMap, setLiveSubstageMap] = useState<
+    Record<string, { status: StageOperationStep["status"]; resultText?: string }>
+  >({});
+  const utils = trpc.useUtils();
   const prevStatusRef = useRef<string | null>(null);
   const studioRef = useRef<HTMLDivElement | null>(null);
 
-  // Sync URL/context project ID safely without mutating backend state
+  // Sync URL/context project ID & reset live-tracking flags cleanly on project switch
+  useEffect(() => {
+    prevStatusRef.current = null;
+    setSelectedStageOrder(0);
+    setFollowLiveStage(true);
+    setHasObservedLiveRun(false);
+    setSseConnected(false);
+    setLiveSubstageMap({});
+  }, [resolvedProjectId]);
+
   useEffect(() => {
     if (resolvedProjectId && resolvedProjectId !== activeProjectId) {
       setActiveProjectId(resolvedProjectId);
@@ -90,7 +109,8 @@ export default function PipelineExecution({ params }: { params?: { projectId?: s
     {
       enabled: resolvedProjectId !== null,
       retry: 1,
-      refetchInterval: (query) => (query.state.data?.status === "running" ? 1000 : false),
+      refetchInterval: (query) =>
+        query.state.data?.status === "running" ? (sseConnected ? 2500 : 750) : false,
     }
   );
 
@@ -98,7 +118,14 @@ export default function PipelineExecution({ params }: { params?: { projectId?: s
     { projectId: resolvedProjectId! },
     {
       enabled: resolvedProjectId !== null,
-      refetchInterval: () => (projectQuery.data?.status === "running" ? 750 : false),
+      refetchInterval: (query) => {
+        const rows = query.state.data;
+        const anyRunning = Array.isArray(rows) && rows.some((s) => s.status === "running");
+        if (projectQuery.data?.status === "running" || anyRunning) {
+          return sseConnected ? 2500 : 600;
+        }
+        return false;
+      },
     }
   );
 
@@ -115,6 +142,104 @@ export default function PipelineExecution({ params }: { params?: { projectId?: s
   const isRunning = progressSummary.overallStatus === "running";
   const isTerminalDone =
     progressSummary.overallStatus === "complete" || progressSummary.overallStatus === "partial";
+
+  // Live authenticated SSE push stream: eliminates waiting for poll cycles & updates stages immediately
+  useEffect(() => {
+    if (!resolvedProjectId || isTerminalDone || progressSummary.overallStatus === "error") {
+      return;
+    }
+
+    const hydrateStage = (s: StreamedStagePayload) => ({
+      id: s.id,
+      projectId: s.projectId,
+      stageName: s.stageName as any,
+      stageOrder: s.stageOrder,
+      status: s.status,
+      inputSummary: null,
+      outputSummary: s.outputSummary,
+      outputData: s.outputData as any,
+      startedAt: s.startedAt ? new Date(s.startedAt) : null,
+      completedAt: s.completedAt ? new Date(s.completedAt) : null,
+      error: s.error,
+    });
+
+    const unsubscribe = subscribeProjectPipelineStream(resolvedProjectId, {
+      onConnect: () => setSseConnected(true),
+      onDisconnect: () => setSseConnected(false),
+      onEvent: (event) => {
+        if (event.type === "snapshot") {
+          utils.pipeline.getStages.setData(
+            { projectId: resolvedProjectId },
+            event.stages.map(hydrateStage) as any
+          );
+          utils.projects.get.setData({ projectId: resolvedProjectId }, (prev) =>
+            prev ? { ...prev, status: event.projectStatus as any } : prev
+          );
+          if (event.projectStatus === "running") {
+            setHasObservedLiveRun(true);
+          }
+          return;
+        }
+
+        if (event.type === "stage_update") {
+          const nextRow = hydrateStage(event.stage);
+          utils.pipeline.getStages.setData({ projectId: resolvedProjectId }, (prev) => {
+            const list = Array.isArray(prev) ? [...prev] : [];
+            const idx = list.findIndex((row) => row.stageOrder === nextRow.stageOrder);
+            if (idx >= 0) {
+              list[idx] = { ...list[idx], ...nextRow };
+            } else {
+              list.push(nextRow as any);
+              list.sort((a, b) => a.stageOrder - b.stageOrder);
+            }
+            return list as any;
+          });
+          return;
+        }
+
+        if (event.type === "substage_update") {
+          const key = `${event.stageOrder}:${event.operationId}`;
+          setLiveSubstageMap((prev) => ({
+            ...prev,
+            [key]: { status: event.status, resultText: event.resultText },
+          }));
+          return;
+        }
+
+        if (event.type === "project_status") {
+          setLiveSubstageMap({});
+          const mappedStatus = event.status === "partial" ? "complete" : event.status;
+          utils.projects.get.setData({ projectId: resolvedProjectId }, (prev) =>
+            prev ? { ...prev, status: mappedStatus as any } : prev
+          );
+          if (event.status === "complete" || event.status === "partial") {
+            void Promise.all([
+              utils.projects.get.invalidate({ projectId: resolvedProjectId }),
+              utils.pipeline.getStages.invalidate({ projectId: resolvedProjectId }),
+              utils.candidates.list.prefetch({
+                projectId: resolvedProjectId,
+                sortBy: "finalRank",
+                sortOrder: "asc",
+                limit: 500,
+              }),
+              utils.reports.get.prefetch({ projectId: resolvedProjectId }),
+              utils.shap.summary.prefetch({ projectId: resolvedProjectId }),
+            ]);
+          } else if (event.status === "error") {
+            void Promise.all([
+              utils.projects.get.invalidate({ projectId: resolvedProjectId }),
+              utils.pipeline.getStages.invalidate({ projectId: resolvedProjectId }),
+            ]);
+          }
+        }
+      },
+    });
+
+    return () => {
+      unsubscribe();
+      setSseConnected(false);
+    };
+  }, [resolvedProjectId, isTerminalDone, progressSummary.overallStatus, utils]);
 
   const { data: candidates = [], refetch: refetchCandidates } = trpc.candidates.list.useQuery(
     { projectId: resolvedProjectId!, sortBy: "finalRank", sortOrder: "asc", limit: 500 },
@@ -188,14 +313,49 @@ export default function PipelineExecution({ params }: { params?: { projectId?: s
   );
 
   useEffect(() => {
-    if (followLiveStage) {
-      setSelectedStageOrder(autoFocusOrder);
+    if (progressSummary.overallStatus === "running") {
+      setHasObservedLiveRun(true);
     }
-  }, [autoFocusOrder, followLiveStage]);
+  }, [progressSummary.overallStatus]);
+
+  const catchUpTransition = useMemo(
+    () =>
+      computeCatchUpStageTransition({
+        currentOrder: selectedStageOrder,
+        targetOrder: autoFocusOrder,
+        overallStatus: progressSummary.overallStatus,
+        followLiveStage,
+        hasObservedLiveRun,
+      }),
+    [selectedStageOrder, autoFocusOrder, progressSummary.overallStatus, followLiveStage, hasObservedLiveRun]
+  );
+
+  useEffect(() => {
+    if (catchUpTransition.mode === "snap") {
+      setSelectedStageOrder(catchUpTransition.nextStageOrder);
+      return;
+    }
+    if (catchUpTransition.mode === "step") {
+      const timer = window.setTimeout(() => {
+        setSelectedStageOrder(catchUpTransition.nextStageOrder);
+      }, 650);
+      return () => window.clearTimeout(timer);
+    }
+  }, [catchUpTransition]);
 
   const handoffSteps = useMemo(
     () =>
       buildBiologicalHandoffSteps(
+        stagesQuery.data as any,
+        projectQuery.data as any,
+        candidates.length
+      ),
+    [stagesQuery.data, projectQuery.data, candidates.length]
+  );
+
+  const cumulativeSummaryCards = useMemo(
+    () =>
+      buildCumulativeStageSummaryCards(
         stagesQuery.data as any,
         projectQuery.data as any,
         candidates.length
@@ -622,12 +782,29 @@ export default function PipelineExecution({ params }: { params?: { projectId?: s
                     >
                       {progressSummary.stageFractionLabel}
                     </Badge>
-                    {isRunning &&
+                    {(isRunning || catchUpTransition.isCatchingUp) &&
                       (followLiveStage ? (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200/80 text-[11px] font-sans font-medium text-[#0F766E]">
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] status-pulse-teal" />
-                          Auto-Following Stage {autoFocusOrder + 1}
-                        </span>
+                        catchUpTransition.isCatchingUp ? (
+                          <div className="inline-flex items-center gap-2">
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200/80 text-[11px] font-sans font-medium text-[#0F766E]">
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] status-pulse-teal" />
+                              Reviewing Stage {selectedStageOrder + 1} · Live Stage {autoFocusOrder + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedStageOrder(autoFocusOrder)}
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white border border-[#0F766E] text-[11px] font-sans font-medium text-[#0F766E] hover:bg-teal-50 transition-colors"
+                            >
+                              Jump to Live (Stage {autoFocusOrder + 1})
+                              <ArrowRight size={11} />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200/80 text-[11px] font-sans font-medium text-[#0F766E]">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] status-pulse-teal" />
+                            Auto-Following Stage {autoFocusOrder + 1}
+                          </span>
+                        )
                       ) : (
                         <button
                           type="button"
@@ -858,6 +1035,60 @@ export default function PipelineExecution({ params }: { params?: { projectId?: s
                 </div>
               </div>
 
+              {/* Cumulative Stages 1-4 Outputs Strip (Always Visible Even When Focusing Stage 5-8) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                {cumulativeSummaryCards.map((card) => {
+                  const isFocused = selectedStageOrder === card.order;
+                  const toneCard =
+                    card.tone === "rose"
+                      ? "border-rose-200/90 bg-rose-50/40"
+                      : card.tone === "amber"
+                      ? "border-amber-200/90 bg-amber-50/40"
+                      : card.tone === "teal"
+                      ? "border-teal-200/80 bg-white"
+                      : "border-zinc-200/80 bg-zinc-50/60";
+                  const metricColor =
+                    card.tone === "rose"
+                      ? "text-rose-800"
+                      : card.tone === "amber"
+                      ? "text-amber-900"
+                      : card.tone === "teal"
+                      ? "text-[#0F766E]"
+                      : "text-zinc-500";
+                  return (
+                    <button
+                      key={card.order}
+                      type="button"
+                      onClick={() => {
+                        setFollowLiveStage(false);
+                        setSelectedStageOrder(card.order);
+                        setWorkspaceExpanded(true);
+                      }}
+                      className={`tx-card p-3.5 text-left transition-all border ${toneCard} ${
+                        isFocused
+                          ? "ring-2 ring-[#0F766E]/25 border-[#0F766E]"
+                          : "hover:border-[#0F766E]/60"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="font-sans text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                          {card.badge} · {card.title}
+                        </span>
+                        <span className="font-mono text-[10px] uppercase text-zinc-400">
+                          {card.status}
+                        </span>
+                      </div>
+                      <div className={`font-mono text-sm font-semibold truncate ${metricColor}`}>
+                        {card.metric}
+                      </div>
+                      <div className="font-sans text-[11px] text-zinc-600 truncate mt-0.5">
+                        {card.detail}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
               {/* Active-Stage Scientific Workspace with Subtle Restrained Transition */}
               <AnimatePresence mode="wait">
                 <motion.div
@@ -1036,7 +1267,27 @@ export default function PipelineExecution({ params }: { params?: { projectId?: s
                               : "grid-cols-1 md:grid-cols-2"
                           }`}
                         >
-                          {selectedStageTrace.operations.map((op, opIdx) => {
+                          {selectedStageTrace.operations.map((baseOp, opIdx) => {
+                            const liveOverride = selectedStageTrace.isRunning
+                              ? liveSubstageMap[`${selectedStageTrace.order}:${baseOp.id}`]
+                              : undefined;
+                            const statusValue = liveOverride?.status ?? baseOp.status;
+                            const statusLabel =
+                              statusValue === "running"
+                                ? "Running"
+                                : statusValue === "completed"
+                                  ? "Completed"
+                                  : statusValue === "warning"
+                                    ? "Warning"
+                                    : statusValue === "failed"
+                                      ? "Failed"
+                                      : baseOp.statusLabel;
+                            const op = {
+                              ...baseOp,
+                              status: statusValue,
+                              statusLabel,
+                              resultText: liveOverride?.resultText ?? baseOp.resultText,
+                            };
                             const pillStyle =
                               op.status === "failed"
                                 ? "bg-rose-100 text-rose-800 border-rose-200"

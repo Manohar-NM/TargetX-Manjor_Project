@@ -323,9 +323,18 @@ export const appRouter = router({
         const inputMode = input.inputMode || project.inputMode || "nlp";
 
         // Ensure all 8 pending pipeline stages exist before returning so UI polling sees genuine backend states immediately
+        let initialStages:
+          | Awaited<ReturnType<typeof initializeProjectPipelineStages>>
+          | undefined;
+        let preMarkedRunning = false;
         try {
-          await db.updateProjectStatus(input.projectId, "running");
-          await initializeProjectPipelineStages(input.projectId);
+          const [, initialized] = await Promise.all([
+            db.updateProjectStatus(input.projectId, "running").then(() => {
+              preMarkedRunning = true;
+            }),
+            initializeProjectPipelineStages(input.projectId),
+          ]);
+          initialStages = initialized;
         } catch (initErr) {
           console.warn("Stage pre-initialization skipped:", initErr);
         }
@@ -339,6 +348,8 @@ export const appRouter = router({
           organism: project.organism || "Homo sapiens",
           genome: project.genome || "hg38",
           pamType: project.pamType || "NGG",
+          initialStages,
+          skipInitialRunningStatusUpdate: preMarkedRunning,
         }).catch((err: unknown) => console.error("Pipeline execution error:", err));
 
         return { success: true, projectId: input.projectId, alreadyRunning: false };
