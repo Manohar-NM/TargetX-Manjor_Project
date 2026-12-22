@@ -170,8 +170,9 @@ interface PendingWorkerRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
-const isTestProcess = Boolean(process.env.VITEST || process.env.NODE_ENV === "test");
-let workerEnabled = !isTestProcess && process.env.TARGETX_DISABLE_ML_WORKER !== "true";
+// Default to isolated per-stage subprocesses so 512 MB cloud instances (Render Free/Starter)
+// release RF (~48 MB joblib) and PyTorch memory between stages. Opt-in via TARGETX_ENABLE_ML_WORKER=true.
+let workerEnabled = process.env.TARGETX_ENABLE_ML_WORKER === "true";
 let workerChild: ReturnType<typeof spawn> | null = null;
 let workerReadyPromise: Promise<void> | null = null;
 let workerStdoutRemainder = "";

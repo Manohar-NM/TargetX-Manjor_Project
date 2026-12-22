@@ -673,6 +673,8 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
         sequence30: c.sequence30!,
       }));
 
+      // Run Tree Ensemble first, then DeepSpCas9 sequentially so RF (~48 MB artifact)
+      // and PyTorch memory are never resident simultaneously on 512 MB instances.
       emitPipelineEvent({
         type: "substage_update",
         projectId,
@@ -682,6 +684,59 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
         resultText: `Scoring ${candidateInputs.length} eligible 30-mers...`,
         emittedAt: new Date().toISOString(),
       });
+
+      try {
+        const res = await predictRandomForestScores(candidateInputs, { timeoutMs: 60000 });
+        mlResults = res;
+        const ok = res.status === "success" || res.status === "partial";
+        const failed = res.failedModels || {};
+        emitPipelineEvent({
+          type: "substage_update",
+          projectId,
+          stageOrder: 4,
+          operationId: "s4_rf",
+          status: failed.randomForest ? "warning" : ok ? "completed" : "failed",
+          resultText: failed.randomForest
+            ? `Warning: ${failed.randomForest}`
+            : `Completed in ${res.inferenceTimeMs}ms`,
+          emittedAt: new Date().toISOString(),
+        });
+        emitPipelineEvent({
+          type: "substage_update",
+          projectId,
+          stageOrder: 4,
+          operationId: "s4_gbr",
+          status: failed.xgboost ? "warning" : ok ? "completed" : "failed",
+          resultText: failed.xgboost
+            ? `Warning: ${failed.xgboost}`
+            : `Completed in ${res.inferenceTimeMs}ms`,
+          emittedAt: new Date().toISOString(),
+        });
+        emitPipelineEvent({
+          type: "substage_update",
+          projectId,
+          stageOrder: 4,
+          operationId: "s4_lgb",
+          status: failed.lightgbm ? "warning" : ok ? "completed" : "failed",
+          resultText: failed.lightgbm
+            ? `Warning: ${failed.lightgbm}`
+            : `Completed in ${res.inferenceTimeMs}ms`,
+          emittedAt: new Date().toISOString(),
+        });
+      } catch (mlErr) {
+        console.warn("[Pipeline Stage 5] ML predictor execution exception:", mlErr);
+        mlResults.error = (mlErr as Error).message;
+        emitPipelineEvent({
+          type: "substage_update",
+          projectId,
+          stageOrder: 4,
+          operationId: "s4_rf",
+          status: "failed",
+          resultText: mlResults.error,
+          emittedAt: new Date().toISOString(),
+        });
+      }
+
       emitPipelineEvent({
         type: "substage_update",
         projectId,
@@ -692,95 +747,39 @@ export async function runBackendPipeline(options: ExecutePipelineOptions) {
         emittedAt: new Date().toISOString(),
       });
 
-      const treePromise = predictRandomForestScores(candidateInputs, { timeoutMs: 60000 })
-        .then((res) => {
-          mlResults = res;
-          const ok = res.status === "success" || res.status === "partial";
-          const failed = res.failedModels || {};
-          emitPipelineEvent({
-            type: "substage_update",
-            projectId,
-            stageOrder: 4,
-            operationId: "s4_rf",
-            status: failed.randomForest ? "warning" : ok ? "completed" : "failed",
-            resultText: failed.randomForest
-              ? `Warning: ${failed.randomForest}`
-              : `Completed in ${res.inferenceTimeMs}ms`,
-            emittedAt: new Date().toISOString(),
-          });
-          emitPipelineEvent({
-            type: "substage_update",
-            projectId,
-            stageOrder: 4,
-            operationId: "s4_gbr",
-            status: failed.xgboost ? "warning" : ok ? "completed" : "failed",
-            resultText: failed.xgboost
-              ? `Warning: ${failed.xgboost}`
-              : `Completed in ${res.inferenceTimeMs}ms`,
-            emittedAt: new Date().toISOString(),
-          });
-          emitPipelineEvent({
-            type: "substage_update",
-            projectId,
-            stageOrder: 4,
-            operationId: "s4_lgb",
-            status: failed.lightgbm ? "warning" : ok ? "completed" : "failed",
-            resultText: failed.lightgbm
-              ? `Warning: ${failed.lightgbm}`
-              : `Completed in ${res.inferenceTimeMs}ms`,
-            emittedAt: new Date().toISOString(),
-          });
-        })
-        .catch((mlErr) => {
-          console.warn("[Pipeline Stage 5] ML predictor execution exception:", mlErr);
-          mlResults.error = (mlErr as Error).message;
-          emitPipelineEvent({
-            type: "substage_update",
-            projectId,
-            stageOrder: 4,
-            operationId: "s4_rf",
-            status: "failed",
-            resultText: mlResults.error,
-            emittedAt: new Date().toISOString(),
-          });
+      try {
+        const res = await predictDeepSpCas9Scores(candidateInputs, { timeoutMs: 60000 });
+        deepSpCas9Results = res;
+        emitPipelineEvent({
+          type: "substage_update",
+          projectId,
+          stageOrder: 4,
+          operationId: "s4_deep",
+          status:
+            res.status === "success"
+              ? "completed"
+              : res.status === "partial"
+                ? "warning"
+                : "warning",
+          resultText:
+            res.status === "success"
+              ? `Completed in ${res.inferenceTimeMs}ms (${res.summary?.scored ?? 0}/${candidateInputs.length})`
+              : `Warning: ${res.error || res.status}`,
+          emittedAt: new Date().toISOString(),
         });
-
-      const deepPromise = predictDeepSpCas9Scores(candidateInputs, { timeoutMs: 60000 })
-        .then((res) => {
-          deepSpCas9Results = res;
-          emitPipelineEvent({
-            type: "substage_update",
-            projectId,
-            stageOrder: 4,
-            operationId: "s4_deep",
-            status:
-              res.status === "success"
-                ? "completed"
-                : res.status === "partial"
-                  ? "warning"
-                  : "warning",
-            resultText:
-              res.status === "success"
-                ? `Completed in ${res.inferenceTimeMs}ms (${res.summary?.scored ?? 0}/${candidateInputs.length})`
-                : `Warning: ${res.error || res.status}`,
-            emittedAt: new Date().toISOString(),
-          });
-        })
-        .catch((deepErr) => {
-          console.warn("[Pipeline Stage 5] DeepSpCas9 research predictor execution exception:", deepErr);
-          deepSpCas9Results.error = (deepErr as Error).message;
-          emitPipelineEvent({
-            type: "substage_update",
-            projectId,
-            stageOrder: 4,
-            operationId: "s4_deep",
-            status: "warning",
-            resultText: deepSpCas9Results.error,
-            emittedAt: new Date().toISOString(),
-          });
+      } catch (deepErr) {
+        console.warn("[Pipeline Stage 5] DeepSpCas9 research predictor execution exception:", deepErr);
+        deepSpCas9Results.error = (deepErr as Error).message;
+        emitPipelineEvent({
+          type: "substage_update",
+          projectId,
+          stageOrder: 4,
+          operationId: "s4_deep",
+          status: "warning",
+          resultText: deepSpCas9Results.error,
+          emittedAt: new Date().toISOString(),
         });
-
-      await Promise.all([treePromise, deepPromise]);
+      }
     }
 
     // Attach genuine ML prediction results without fallback to heuristics

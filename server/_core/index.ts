@@ -7,7 +7,7 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { registerStorageProxy } from "./storageProxy";
 import { registerPipelineEventRoutes } from "../pipeline/pipelineEvents";
-import { shutdownMlWorker, warmUpMlWorker } from "../pipeline/mlPredictor";
+import { shutdownMlWorker } from "../pipeline/mlPredictor";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
@@ -110,9 +110,6 @@ async function startServer() {
         console.log(`  Network: http://${networkIp}:${port}/`);
       }
     }
-
-    // Warm persistent Python ML worker asynchronously in background without blocking HTTP startup
-    void warmUpMlWorker();
   });
 
   const handleShutdown = () => {
