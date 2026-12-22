@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: targetx-offtarget-worker
+    runtime: docker
+    dockerfilePath: ./server/offtarget-worker/Dockerfile
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8085"
+      - key: HOST
+        value: 0.0.0.0
+      - key: TARGETX_GENOME_AUTO_FETCH
+        value: "true"
+      - key: TARGETX_MAX_CACHE_MB
+        value: "3500"
+      - key: TARGETX_OFFTARGET_WORKER_TOKEN
+        sync: false

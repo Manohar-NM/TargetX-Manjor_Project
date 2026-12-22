@@ -2,7 +2,9 @@ import fs from "fs";
 import http from "http";
 import os from "os";
 import path from "path";
+import zlib from "zlib";
 import { afterAll, describe, expect, it } from "vitest";
+import { findCatalogEntry, parseFastaHeaderToCanonical } from "./pipeline/genomeCatalog";
 import { reverseComplement } from "./pipeline/offtargetScorer";
 import {
   scanFastaOffTargetsStreaming,
@@ -339,6 +341,119 @@ describe("TargetX Stage 6 Real Off-Target Engine (Idea A Streaming + Idea B Work
       expect(stage6TraceAssessed.outputItems.some((i) => i.value === "ASSESSED — HITS DETECTED")).toBe(true);
     } finally {
       server.close();
+    }
+  });
+
+  it("scans .fna.gz streams identically, resolves multi-species catalog entries, and polls async worker /jobs", async () => {
+    // 1. Compressed .fna.gz streaming scan parity
+    const gzPath = path.join(tmpDir, "synthetic_test_genome.fna.gz");
+    fs.writeFileSync(gzPath, zlib.gzipSync(Buffer.from(fastaText, "utf8")));
+
+    const gzScan = await scanFastaOffTargetsStreaming(
+      [{ id: "gRNA_01", dbId: 1, guideSequence: guide1 }],
+      { fastaPath: gzPath, assemblyId: "SYNTHETIC-1.0", maxMismatches: 3, pamRule: "NGG" }
+    );
+    const bruteHits = referenceBruteForceScan(fastaText, guide1, 3);
+    expect((gzScan.rawHitsByCandidate.get("gRNA_01") || []).length).toBe(bruteHits.length);
+
+    // 2. Multi-species catalog coverage & NCBI header chromosome normalization
+    expect(findCatalogEntry("hg38", "Human")?.refseqAccession).toBe("GCF_000001405.40");
+    expect(findCatalogEntry("mm39", "Mouse")?.refseqAccession).toBe("GCF_000001635.27");
+    expect(findCatalogEntry("IRGSP-1.0", "Rice")?.refseqAccession).toBe("GCF_001433935.1");
+    expect(findCatalogEntry("TAIR10", "Arabidopsis")?.refseqAccession).toBe("GCF_000001735.4");
+    expect(findCatalogEntry("S288C", "Yeast")?.refseqAccession).toBe("GCF_000146045.2");
+    expect(findCatalogEntry("K12", "E. coli")?.refseqAccession).toBe("GCF_000005845.2");
+    expect(findCatalogEntry("GRCz11", "Zebrafish")?.refseqAccession).toBe("GCF_000002035.6");
+    expect(findCatalogEntry("dm6", "Fruit Fly")?.refseqAccession).toBe("GCF_000001215.4");
+    expect(findCatalogEntry("ce11", "C. elegans")?.refseqAccession).toBe("GCF_000002985.6");
+
+    expect(parseFastaHeaderToCanonical(">NC_000017.11 Homo sapiens chromosome 17, GRCh38.p14")).toBe("chr17");
+    expect(parseFastaHeaderToCanonical(">NC_012920.1 Homo sapiens mitochondrion, complete genome")).toBe("chrMt");
+    expect(parseFastaHeaderToCanonical(">NC_003070.9 Arabidopsis thaliana chromosome 1")).toBe("chr1");
+
+    // 3. Async worker /jobs + /jobs/:id polling flow with progress events
+    let pollCount = 0;
+    const asyncServer = http.createServer(async (req, res) => {
+      const urlPath = (req.url || "/").split("?")[0];
+      if (req.method === "POST" && urlPath === "/jobs") {
+        let raw = "";
+        req.on("data", (c) => (raw += c.toString("utf8")));
+        req.on("end", () => {
+          res.writeHead(202, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jobId: "job_test_1",
+              status: "running",
+              progressMessage: "Queued synthetic async job...",
+            })
+          );
+        });
+        return;
+      }
+      if (req.method === "GET" && urlPath === "/jobs/job_test_1") {
+        pollCount++;
+        if (pollCount < 2) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jobId: "job_test_1",
+              status: "running",
+              progressMessage: "Scanning chr2...",
+            })
+          );
+          return;
+        }
+        const scan = await scanFastaOffTargetsStreaming(
+          [{ id: "gRNA_01", dbId: 1, guideSequence: guide1 }],
+          { fastaPath: gzPath, assemblyId: "SYNTHETIC-1.0", maxMismatches: 3, pamRule: "NGG" }
+        );
+        const hitsByCandidate: Record<string, unknown[]> = {};
+        for (const [k, v] of scan.rawHitsByCandidate.entries()) hitsByCandidate[k] = v;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jobId: "job_test_1",
+            status: "assessed",
+            engine: scan.engine,
+            assemblyId: "SYNTHETIC-1.0",
+            referenceSource: "Synthetic Gzipped Test Genome",
+            hitsByCandidate,
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => asyncServer.listen(0, "127.0.0.1", resolve));
+    const port = (asyncServer.address() as { port: number }).port;
+    const progressMessages: string[] = [];
+
+    try {
+      const res = await assessProjectOffTargets({
+        candidates: [
+          {
+            id: "gRNA_01",
+            dbId: 1,
+            guideSequence: guide1,
+            chromosome: "chr1",
+            startPosition: expectedOnTargetStartChr1,
+            endPosition: expectedOnTargetStartChr1 + 22,
+            strand: "+",
+            genomicCoordinatesVerified: true,
+          },
+        ],
+        genome: "SYNTHETIC-1.0",
+        workerUrlOverride: `http://127.0.0.1:${port}`,
+        onProgress: (m) => progressMessages.push(m),
+      });
+
+      expect(res.assessmentState).toBe("ASSESSED_WITH_HITS");
+      expect(pollCount).toBeGreaterThanOrEqual(2);
+      expect(progressMessages.some((m) => m.includes("Scanning chr2"))).toBe(true);
+    } finally {
+      asyncServer.close();
     }
   });
 });

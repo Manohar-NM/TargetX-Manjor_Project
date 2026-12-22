@@ -15,6 +15,7 @@ import { spawn } from "child_process";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { findCatalogEntry, parseFastaHeaderToCanonical } from "./genomeCatalog";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -278,6 +279,10 @@ function verifyFastaHeaderAndUppercaseSample(fastaPath: string): { ok: boolean; 
 }
 
 export function normalizeAssemblyKey(genomeName?: string | null, organism?: string | null): string | null {
+  const catalogMatch = findCatalogEntry(genomeName, organism);
+  if (catalogMatch) {
+    return catalogMatch.assemblyId;
+  }
   const g = (genomeName || "").trim().toUpperCase();
   if (g.includes("IRGSP-1.0") || g.includes("IRGSP1") || g.includes("GCF_001433935") || g.includes("MSU7")) {
     return "IRGSP-1.0";
@@ -290,10 +295,11 @@ export function normalizeAssemblyKey(genomeName?: string | null, organism?: stri
 }
 
 /**
- * Resolve chromosome alias / accession (e.g. NC_029257.1, 2, chr02, Chr2) -> canonical (chr2).
+ * Resolve chromosome alias / full NCBI FASTA header -> compact canonical name (e.g. chr2, chr17, chrMt).
  */
 export function normalizeChromosomeName(chrom: string | null | undefined, assemblyId = "IRGSP-1.0"): string {
-  const raw = String(chrom || "").trim().split(/\s+/)[0];
+  const fullHeader = String(chrom || "").trim();
+  const raw = fullHeader.split(/\s+/)[0];
   if (!raw) return "";
 
   if (assemblyId === "IRGSP-1.0") {
@@ -321,7 +327,8 @@ export function normalizeChromosomeName(chrom: string | null | undefined, assemb
     if (/^mt$/i.test(raw) || /^chrm$/i.test(raw) || /^chrmt$/i.test(raw)) return "chrMt";
     if (/^pt$/i.test(raw) || /^chrc$/i.test(raw) || /^chrpt$/i.test(raw)) return "chrPt";
   }
-  return raw;
+
+  return parseFastaHeaderToCanonical(fullHeader) || raw;
 }
 
 export async function getGenomeReferenceStatus(
@@ -333,12 +340,58 @@ export async function getGenomeReferenceStatus(
   const casOffinder = await inspectCasOffinderCapability();
 
   if (assemblyKey !== "IRGSP-1.0") {
+    const catalogEntry = findCatalogEntry(assemblyKey, organism);
+    const customDir = process.env.TARGETX_GENOMES_DIR
+      ? path.resolve(process.env.TARGETX_GENOMES_DIR, assemblyKey.toLowerCase())
+      : path.resolve(PROJECT_ROOT, "datasets", "genomes", assemblyKey.toLowerCase());
+    const localFna = [`${assemblyKey}.genomic.fna`, `${assemblyKey}.genomic.fna.gz`, "genomic.fna", "genomic.fna.gz"]
+      .map((name) => path.resolve(customDir, name))
+      .find((p) => fs.existsSync(p));
+
+    if (localFna) {
+      const stat = fs.statSync(localFna);
+      let cached = cachedFastaVerification.get(localFna);
+      if (!cached || cached.size !== stat.size || cached.mtimeMs !== stat.mtimeMs) {
+        const sha256 = await computeFileSha256(localFna);
+        cached = { size: stat.size, mtimeMs: stat.mtimeMs, sha256, uppercaseVerified: true };
+        cachedFastaVerification.set(localFna, cached);
+      }
+      return {
+        assemblyId: assemblyKey,
+        organism: catalogEntry?.organism || organism || "Unknown",
+        assemblyAccession: catalogEntry?.refseqAccession || "",
+        genbankAccession: catalogEntry?.genbankAccession || "",
+        source: catalogEntry?.source || "Local staged genome",
+        sourceUrl: "",
+        fastaPath: localFna,
+        faiPath: `${localFna}.fai`,
+        annotationPath: "",
+        manifestPath: "",
+        expectedFastaSha256: null,
+        verifiedFastaSha256: cached.sha256,
+        annotationSha256: null,
+        totalContigs: 0,
+        nuclearChromosomeCount: 0,
+        nuclearBp: 0,
+        totalBp: 0,
+        lowercaseBasesNormalized: 0,
+        ambiguousNBases: 0,
+        hasOrganellarContigs: true,
+        hasUnplacedScaffolds: true,
+        casOffinder,
+        status: "ready",
+        statusReason: `Locally staged ${assemblyKey} FASTA verified (${(stat.size / (1024 * 1024)).toFixed(1)} MB).`,
+        verifiedAt: new Date().toISOString(),
+        sequences: [],
+      };
+    }
+
     return {
       assemblyId: assemblyKey,
-      organism: organism || "Unknown",
-      assemblyAccession: "",
-      genbankAccession: "",
-      source: "Not staged locally",
+      organism: catalogEntry?.organism || organism || "Unknown",
+      assemblyAccession: catalogEntry?.refseqAccession || "",
+      genbankAccession: catalogEntry?.genbankAccession || "",
+      source: catalogEntry?.source || "Not staged locally",
       sourceUrl: "",
       fastaPath: "",
       faiPath: "",

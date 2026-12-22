@@ -1,4 +1,5 @@
 import fs from "fs";
+import zlib from "zlib";
 import { normalizeChromosomeName } from "./genomeRegistry";
 import {
   calculateAggregateMitScore,
@@ -427,66 +428,84 @@ export async function scanFastaOffTargetsStreaming(
     options.onChromosome?.(currentChrom);
   };
 
-  const fd = fs.openSync(options.fastaPath, "r");
-  const readBuf = Buffer.allocUnsafe(chunkBytes);
-  try {
-    let bytesRead = 0;
-    while ((bytesRead = fs.readSync(fd, readBuf, 0, chunkBytes, null)) > 0) {
-      for (let i = 0; i < bytesRead; i++) {
-        const byte = readBuf[i];
-        if (inHeader) {
-          if (byte === 10 || byte === 13) {
-            inHeader = false;
-            const headerStr = Buffer.from(headerBytes).toString("ascii").trim();
-            headerBytes = [];
-            resetForContig(headerStr);
-          } else {
-            headerBytes.push(byte);
-          }
-          continue;
-        }
-
-        if (byte === 62) {
-          // '>' starts a FASTA header line
-          inHeader = true;
+  const consumeChunk = (readBuf: Buffer, bytesRead: number) => {
+    for (let i = 0; i < bytesRead; i++) {
+      const byte = readBuf[i];
+      if (inHeader) {
+        if (byte === 10 || byte === 13) {
+          inHeader = false;
+          const headerStr = Buffer.from(headerBytes).toString("ascii").trim();
           headerBytes = [];
-          continue;
+          resetForContig(headerStr);
+        } else {
+          headerBytes.push(byte);
         }
-
-        if (byte === 10 || byte === 13 || byte === 32 || byte === 9) {
-          continue;
-        }
-
-        const encoded = encodeBase(byte);
-        totalBasesScanned++;
-        if (encoded < 0) {
-          // Ambiguous base ('N' etc.) breaks contiguous 23-nt PAM window while advancing chromPosOffset!
-          processBufferedSequence(false);
-          chromPosOffset += seqLen + 1;
-          seqLen = 0;
-          continue;
-        }
-
-        if (seqLen >= seqBuf.length) {
-          processBufferedSequence(false);
-        }
-        seqBuf[seqLen++] = encoded;
+        continue;
       }
 
-      // Periodically flush processed prefix to keep sliding buffer small
-      if (seqLen > chunkBytes - 64) {
+      if (byte === 62) {
+        // '>' starts a FASTA header line
+        inHeader = true;
+        headerBytes = [];
+        continue;
+      }
+
+      if (byte === 10 || byte === 13 || byte === 32 || byte === 9) {
+        continue;
+      }
+
+      const encoded = encodeBase(byte);
+      totalBasesScanned++;
+      if (encoded < 0) {
+        // Ambiguous base ('N' etc.) breaks contiguous 23-nt PAM window while advancing chromPosOffset!
+        processBufferedSequence(false);
+        chromPosOffset += seqLen + 1;
+        seqLen = 0;
+        continue;
+      }
+
+      if (seqLen >= seqBuf.length) {
         processBufferedSequence(false);
       }
+      seqBuf[seqLen++] = encoded;
     }
 
-    if (inHeader && headerBytes.length > 0) {
-      const headerStr = Buffer.from(headerBytes).toString("ascii").trim();
-      resetForContig(headerStr);
+    // Periodically flush processed prefix to keep sliding buffer small
+    if (seqLen > chunkBytes - 64) {
+      processBufferedSequence(false);
     }
-    processBufferedSequence(true);
-  } finally {
-    fs.closeSync(fd);
+  };
+
+  if (options.fastaPath.toLowerCase().endsWith(".gz")) {
+    const fileStream = fs.createReadStream(options.fastaPath, { highWaterMark: chunkBytes });
+    const gunzip = zlib.createGunzip({ chunkSize: chunkBytes });
+    const stream = fileStream.pipe(gunzip);
+    try {
+      for await (const chunk of stream) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        consumeChunk(buf, buf.length);
+      }
+    } finally {
+      fileStream.destroy();
+    }
+  } else {
+    const fd = fs.openSync(options.fastaPath, "r");
+    const readBuf = Buffer.allocUnsafe(chunkBytes);
+    try {
+      let bytesRead = 0;
+      while ((bytesRead = fs.readSync(fd, readBuf, 0, chunkBytes, null)) > 0) {
+        consumeChunk(readBuf, bytesRead);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
   }
+
+  if (inHeader && headerBytes.length > 0) {
+    const headerStr = Buffer.from(headerBytes).toString("ascii").trim();
+    resetForContig(headerStr);
+  }
+  processBufferedSequence(true);
 
   return {
     engine: "TargetX-Streaming-BitScanner-v1",

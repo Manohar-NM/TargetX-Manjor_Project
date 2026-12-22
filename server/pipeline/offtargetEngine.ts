@@ -249,9 +249,8 @@ export async function assessProjectOffTargets(
   // ── TIER 1: Idea B Dedicated Off-Target Worker Microservice ──
   if (workerUrl) {
     options.onProgress?.(`Dispatching ${eligibleCandidates.length} guides to off-target worker (${assemblyId})...`);
-    const timeoutMs = Number(process.env.TARGETX_OFFTARGET_WORKER_TIMEOUT_MS || 120000);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timeoutMs = Number(process.env.TARGETX_OFFTARGET_WORKER_TIMEOUT_MS || 600000);
+    const deadline = Date.now() + timeoutMs;
 
     try {
       const headers: Record<string, string> = {
@@ -262,45 +261,26 @@ export async function assessProjectOffTargets(
         headers.Authorization = `Bearer ${token}`;
       }
 
-      const resp = await fetch(`${workerUrl}/align`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          assemblyId,
-          organism: options.organism,
-          maxMismatches,
-          pamRule,
-          guides: eligibleCandidates.map((c) => ({
-            id: c.id,
-            guideSequence: c.guideSequence.trim().toUpperCase(),
-            chromosome: c.chromosome,
-            startPosition: c.startPosition,
-            endPosition: c.endPosition,
-            strand: c.strand,
-            genomicCoordinatesVerified: Boolean(c.genomicCoordinatesVerified),
-          })),
-        }),
-        signal: controller.signal,
+      const requestPayload = JSON.stringify({
+        assemblyId,
+        organism: options.organism,
+        maxMismatches,
+        pamRule,
+        guides: eligibleCandidates.map((c) => ({
+          id: c.id,
+          guideSequence: c.guideSequence.trim().toUpperCase(),
+          chromosome: c.chromosome,
+          startPosition: c.startPosition,
+          endPosition: c.endPosition,
+          strand: c.strand,
+          genomicCoordinatesVerified: Boolean(c.genomicCoordinatesVerified),
+        })),
       });
-      clearTimeout(timer);
 
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => "");
-        return buildUnassessedResult({
-          assemblyId,
-          maxMismatches,
-          pamRule,
-          candidates: options.candidates,
-          referenceSource: `Worker ${workerUrl}`,
-          reason: `Off-target worker failed with HTTP ${resp.status}: ${errText.slice(0, 200)}`,
-          error: `Worker HTTP ${resp.status}`,
-          durationMs: Date.now() - t0,
-          state: "FAILED",
-        });
-      }
-
-      const data = (await resp.json()) as {
-        status?: "assessed" | "unassessed" | "failed";
+      type WorkerAlignPayload = {
+        status?: "running" | "assessed" | "unassessed" | "failed";
+        jobId?: string;
+        progressMessage?: string;
         engine?: string;
         assemblyId?: string;
         referenceSource?: string;
@@ -309,6 +289,109 @@ export async function assessProjectOffTargets(
         error?: string;
         hitsByCandidate?: Record<string, RemoteWorkerHit[]>;
       };
+
+      let data: WorkerAlignPayload | null = null;
+
+      // Prefer async job queue (avoids reverse-proxy timeouts on multi-GB genomes like Human GRCh38)
+      const jobResp = await fetch(`${workerUrl}/jobs`, {
+        method: "POST",
+        headers,
+        body: requestPayload,
+        signal: AbortSignal.timeout(Math.min(30000, timeoutMs)),
+      });
+
+      if (jobResp.status === 404 || jobResp.status === 405) {
+        // Fallback to synchronous /align endpoint for direct/legacy workers
+        const syncResp = await fetch(`${workerUrl}/align`, {
+          method: "POST",
+          headers,
+          body: requestPayload,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!syncResp.ok) {
+          const errText = await syncResp.text().catch(() => "");
+          return buildUnassessedResult({
+            assemblyId,
+            maxMismatches,
+            pamRule,
+            candidates: options.candidates,
+            referenceSource: `Worker ${workerUrl}`,
+            reason: `Off-target worker failed with HTTP ${syncResp.status}: ${errText.slice(0, 200)}`,
+            error: `Worker HTTP ${syncResp.status}`,
+            durationMs: Date.now() - t0,
+            state: "FAILED",
+          });
+        }
+        data = (await syncResp.json()) as WorkerAlignPayload;
+      } else if (!jobResp.ok) {
+        const errText = await jobResp.text().catch(() => "");
+        return buildUnassessedResult({
+          assemblyId,
+          maxMismatches,
+          pamRule,
+          candidates: options.candidates,
+          referenceSource: `Worker ${workerUrl}`,
+          reason: `Off-target worker job dispatch failed with HTTP ${jobResp.status}: ${errText.slice(0, 200)}`,
+          error: `Worker HTTP ${jobResp.status}`,
+          durationMs: Date.now() - t0,
+          state: "FAILED",
+        });
+      } else {
+        const queued = (await jobResp.json()) as WorkerAlignPayload;
+        if (queued.status !== "running" || !queued.jobId) {
+          data = queued;
+        } else {
+          let lastProgress = queued.progressMessage || `Running ${assemblyId} scan on off-target worker...`;
+          options.onProgress?.(lastProgress);
+
+          const pollIntervalMs = process.env.VITEST ? 100 : 1500;
+          while (Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, pollIntervalMs));
+            const pollResp = await fetch(`${workerUrl}/jobs/${encodeURIComponent(queued.jobId)}`, {
+              method: "GET",
+              headers,
+              signal: AbortSignal.timeout(15000),
+            });
+            if (!pollResp.ok) {
+              const errText = await pollResp.text().catch(() => "");
+              return buildUnassessedResult({
+                assemblyId,
+                maxMismatches,
+                pamRule,
+                candidates: options.candidates,
+                referenceSource: `Worker ${workerUrl}`,
+                reason: `Worker job poll failed with HTTP ${pollResp.status}: ${errText.slice(0, 200)}`,
+                error: `Worker Poll HTTP ${pollResp.status}`,
+                durationMs: Date.now() - t0,
+                state: "FAILED",
+              });
+            }
+            const jobState = (await pollResp.json()) as WorkerAlignPayload;
+            if (jobState.progressMessage && jobState.progressMessage !== lastProgress) {
+              lastProgress = jobState.progressMessage;
+              options.onProgress?.(lastProgress);
+            }
+            if (jobState.status !== "running") {
+              data = jobState;
+              break;
+            }
+          }
+
+          if (!data) {
+            return buildUnassessedResult({
+              assemblyId,
+              maxMismatches,
+              pamRule,
+              candidates: options.candidates,
+              referenceSource: `Worker ${workerUrl}`,
+              reason: `Off-target worker job ${queued.jobId} timed out after ${timeoutMs}ms.`,
+              error: "Worker job timed out",
+              durationMs: Date.now() - t0,
+              state: "FAILED",
+            });
+          }
+        }
+      }
 
       if (data.status === "unassessed") {
         return buildUnassessedResult({
@@ -382,7 +465,6 @@ export async function assessProjectOffTargets(
         reason: `Completed genome-wide off-target scan via worker (${eligibleCandidates.length} guides, <= ${maxMismatches} mismatches, ${totalHits} off-target sites found).`,
       };
     } catch (err) {
-      clearTimeout(timer);
       const msg = (err as Error).message || "Worker request failed";
       return buildUnassessedResult({
         assemblyId,
