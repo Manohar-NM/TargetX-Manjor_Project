@@ -1,4 +1,7 @@
 import { jsPDF } from "jspdf";
+import { Capacitor } from "@capacitor/core";
+import { Directory, Filesystem } from "@capacitor/filesystem";
+import { Share } from "@capacitor/share";
 
 export interface PdfCandidateRow {
   rank: number;
@@ -585,8 +588,35 @@ export function generateTargetXPdfReport(options: PdfReportOptions = {}) {
   renderFooter(1, 1);
 
   if (typeof window !== "undefined" && saveToFile) {
-    doc.save("TargetX_CRISPR_Research_Report.pdf");
+    const fileName = "TargetX_CRISPR_Research_Report.pdf";
+    if (Capacitor.isNativePlatform()) {
+      void exportPdfNative(doc, fileName, options.reportTitle || "TargetX CRISPR Report");
+    } else {
+      doc.save(fileName);
+    }
   }
 
   return doc;
+}
+
+async function exportPdfNative(doc: jsPDF, fileName: string, title: string): Promise<void> {
+  try {
+    const dataUri = doc.output("datauristring");
+    const base64Data = dataUri.includes(",") ? dataUri.split(",")[1] : dataUri;
+    const writeResult = await Filesystem.writeFile({
+      path: fileName,
+      data: base64Data,
+      directory: Directory.Cache,
+    });
+    await Share.share({
+      title,
+      url: writeResult.uri,
+      dialogTitle: "Save or Share PDF Report",
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!message.toLowerCase().includes("cancel")) {
+      console.error("[TargetX PDF Export] Native share failed:", err);
+    }
+  }
 }

@@ -1,4 +1,6 @@
 import { useEffect, type ComponentType } from "react";
+import { Capacitor, type PluginListenerHandle } from "@capacitor/core";
+import { App as CapacitorApp } from "@capacitor/app";
 import { AnimatePresence, MotionConfig } from "framer-motion";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -175,6 +177,32 @@ function Router() {
 }
 
 function App() {
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    let mounted = true;
+    let backHandle: PluginListenerHandle | null = null;
+
+    void CapacitorApp.addListener("backButton", ({ canGoBack }) => {
+      if (canGoBack && window.history.length > 1) {
+        window.history.back();
+      } else {
+        void CapacitorApp.exitApp();
+      }
+    }).then((handle) => {
+      if (mounted) {
+        backHandle = handle;
+      } else {
+        void handle.remove();
+      }
+    });
+
+    return () => {
+      mounted = false;
+      void backHandle?.remove();
+    };
+  }, []);
+
   return (
     <ErrorBoundary>
       <MotionConfig reducedMotion="user">

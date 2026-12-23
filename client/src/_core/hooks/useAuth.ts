@@ -1,4 +1,5 @@
 import { trpc } from "@/lib/trpc";
+import { clearStoredAuthToken } from "@/lib/authToken";
 import { useCallback } from "react";
 
 export function useAuth() {
@@ -16,11 +17,7 @@ export function useAuth() {
     } catch (e) {
       console.error("Logout failed", e);
     } finally {
-      try {
-        sessionStorage.removeItem("manus-cookie");
-      } catch {
-        // sessionStorage unavailable
-      }
+      clearStoredAuthToken();
       utils.auth.me.setData(undefined, null);
       await utils.auth.me.invalidate();
     }

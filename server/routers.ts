@@ -84,6 +84,7 @@ export const appRouter = router({
         });
         return {
           success: true,
+          sessionToken,
           user: {
             openId: localUser.openId,
             name: localUser.name,
@@ -126,6 +127,7 @@ export const appRouter = router({
           });
           return {
             success: true,
+            sessionToken,
             user: {
               openId: localUser.openId,
               name: localUser.name,

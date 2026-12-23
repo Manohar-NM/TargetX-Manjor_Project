@@ -13,6 +13,7 @@ import {
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
+import { setStoredAuthToken } from "@/lib/authToken";
 import { Component as GradientBackground } from "@/components/ui/gradient-background-4";
 
 interface LoginProps {
@@ -60,11 +61,14 @@ export default function Login({ initialMode = "login" }: LoginProps) {
     setFormSuccess(null);
     const user = loginUsername.trim();
     try {
-      await loginMutation.mutateAsync({
+      const result = await loginMutation.mutateAsync({
         username: user,
         password: loginPassword,
         rememberMe,
       });
+      if (result?.sessionToken) {
+        setStoredAuthToken(result.sessionToken);
+      }
       await utils.auth.me.invalidate();
       const verifiedUser = await utils.auth.me.fetch(undefined, { staleTime: 0 });
       if (!verifiedUser) {
@@ -95,12 +99,15 @@ export default function Login({ initialMode = "login" }: LoginProps) {
     setFormSuccess(null);
     const user = regUsername.trim();
     try {
-      await registerMutation.mutateAsync({
+      const result = await registerMutation.mutateAsync({
         username: user,
         email: regEmail.trim(),
         password: regPassword,
         rememberMe: true,
       });
+      if (result?.sessionToken) {
+        setStoredAuthToken(result.sessionToken);
+      }
       await utils.auth.me.invalidate();
       const verifiedUser = await utils.auth.me.fetch(undefined, { staleTime: 0 });
       setRegUsername("");

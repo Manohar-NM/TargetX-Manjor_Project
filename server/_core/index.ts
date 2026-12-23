@@ -48,6 +48,38 @@ async function startServer() {
   const app = express();
   app.set("trust proxy", 1);
   const server = createServer(app);
+
+  // CORS for Capacitor Android WebView and standalone Vercel web deployments
+  const allowedOrigins = new Set<string>([
+    "https://localhost",
+    "http://localhost",
+    "capacitor://localhost",
+    ...(process.env.CORS_ORIGIN ?? "")
+      .split(",")
+      .map(origin => origin.trim().replace(/\/+$/, ""))
+      .filter(Boolean),
+  ]);
+
+  app.use((req, res, next) => {
+    const requestOrigin = req.headers.origin;
+    const normalizedOrigin = requestOrigin?.replace(/\/+$/, "");
+
+    if (normalizedOrigin && allowedOrigins.has(normalizedOrigin)) {
+      res.setHeader("Access-Control-Allow-Origin", requestOrigin!);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    }
+
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+
+    next();
+  });
+
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));

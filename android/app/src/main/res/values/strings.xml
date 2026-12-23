@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">TargetX</string>
+    <string name="title_activity_main">TargetX</string>
+    <string name="package_name">com.targetx.app</string>
+    <string name="custom_url_scheme">com.targetx.app</string>
+</resources>

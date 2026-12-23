@@ -1,4 +1,5 @@
-import { COOKIE_NAME } from "@shared/const";
+import { apiUrl } from "@/lib/apiConfig";
+import { getAuthHeaders } from "@/lib/authToken";
 
 export interface StreamedStagePayload {
   id: number;
@@ -44,23 +45,6 @@ export type StreamedPipelineEvent =
       emittedAt: string;
     };
 
-function getFallbackBearerHeader(): Record<string, string> {
-  try {
-    const raw = sessionStorage.getItem("manus-cookie");
-    if (raw) {
-      const prefix = `${COOKIE_NAME}=`;
-      const pair = raw.split(";").find((s) => s.trim().startsWith(prefix));
-      const token = pair?.trim().slice(prefix.length);
-      if (token) {
-        return { Authorization: `Bearer ${token}` };
-      }
-    }
-  } catch {
-    // sessionStorage unavailable
-  }
-  return {};
-}
-
 /**
  * Opens an authenticated SSE stream via fetch ReadableStream so both session cookies
  * and Bearer fallback tokens work identically to tRPC.
@@ -78,12 +62,12 @@ export function subscribeProjectPipelineStream(
 
   const connect = async () => {
     try {
-      const res = await fetch(`/api/pipeline/events/${projectId}`, {
+      const res = await fetch(apiUrl(`/api/pipeline/events/${projectId}`), {
         method: "GET",
         credentials: "include",
         headers: {
           Accept: "text/event-stream",
-          ...getFallbackBearerHeader(),
+          ...getAuthHeaders(),
         },
         signal: controller.signal,
       });
