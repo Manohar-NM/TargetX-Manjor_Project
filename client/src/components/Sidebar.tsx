@@ -38,7 +38,7 @@ export default function Sidebar() {
   return (
     <>
       {/* Mobile Top Navigation (only below md, prevents horizontal scroll) */}
-      <header className="md:hidden sticky top-0 z-50 w-full bg-white/90 backdrop-blur-md border-b border-zinc-200/80 px-4 py-2.5 flex items-center justify-between">
+      <header className="md:hidden sticky top-0 z-50 w-full h-14 shrink-0 self-start bg-white/90 backdrop-blur-md border-b border-zinc-200/80 px-4 py-2.5 flex items-center justify-between">
         <Link href="/home">
           <div className="flex items-center gap-2 cursor-pointer">
             <div className="w-7 h-7 rounded-lg bg-zinc-950 flex items-center justify-center text-white">

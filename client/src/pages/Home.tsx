@@ -11,6 +11,8 @@
  */
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { isNativeApk } from "@/lib/platform";
+import MobileHome from "@/components/mobile/MobileHome";
 import Sidebar from "@/components/Sidebar";
 import { HeroSequenceCard } from "@/components/HeroSequenceCard";
 import DnaStageExplorer from "@/components/DnaStageExplorer";
@@ -27,6 +29,10 @@ import {
 export default function Home() {
   const { user, logout } = useAuth();
   const [, setLocation] = useLocation();
+
+  if (isNativeApk()) {
+    return <MobileHome />;
+  }
 
   return (
     <div className="flex flex-col md:flex-row min-h-[100dvh] circuit-bg">

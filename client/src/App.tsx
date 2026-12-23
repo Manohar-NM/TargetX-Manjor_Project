@@ -1,6 +1,7 @@
 import { useEffect, type ComponentType } from "react";
-import { Capacitor, type PluginListenerHandle } from "@capacitor/core";
+import { type PluginListenerHandle } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
+import { isNativeApk } from "@/lib/platform";
 import { AnimatePresence, MotionConfig } from "framer-motion";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -178,7 +179,9 @@ function Router() {
 
 function App() {
   useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return;
+    if (!isNativeApk()) return;
+
+    document.documentElement.classList.add("capacitor-app");
 
     let mounted = true;
     let backHandle: PluginListenerHandle | null = null;
@@ -199,6 +202,7 @@ function App() {
 
     return () => {
       mounted = false;
+      document.documentElement.classList.remove("capacitor-app");
       void backHandle?.remove();
     };
   }, []);

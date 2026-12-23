@@ -1,5 +1,5 @@
 import { jsPDF } from "jspdf";
-import { Capacitor } from "@capacitor/core";
+import { isNativeApk } from "@/lib/platform";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { Share } from "@capacitor/share";
 
@@ -589,7 +589,7 @@ export function generateTargetXPdfReport(options: PdfReportOptions = {}) {
 
   if (typeof window !== "undefined" && saveToFile) {
     const fileName = "TargetX_CRISPR_Research_Report.pdf";
-    if (Capacitor.isNativePlatform()) {
+    if (isNativeApk()) {
       void exportPdfNative(doc, fileName, options.reportTitle || "TargetX CRISPR Report");
     } else {
       doc.save(fileName);

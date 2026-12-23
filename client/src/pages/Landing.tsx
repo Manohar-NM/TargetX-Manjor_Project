@@ -1,5 +1,7 @@
 import { Link } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { isNativeApk } from "@/lib/platform";
+import MobileEntry from "@/components/mobile/MobileEntry";
 import { Component as GradientBackground } from "@/components/ui/gradient-background-4";
 import { Button } from "@/components/ui/button";
 import {
@@ -156,6 +158,10 @@ const coreCapabilities = [
 
 export default function Landing() {
   const { isAuthenticated } = useAuth();
+
+  if (isNativeApk()) {
+    return <MobileEntry />;
+  }
 
   return (
     <div className="relative min-h-screen overflow-hidden bg-background font-sans text-zinc-950">

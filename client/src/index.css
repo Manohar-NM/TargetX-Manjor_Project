@@ -253,3 +253,27 @@
     animation-duration: 0.01ms !important;
   }
 }
+
+/* Capacitor Android APK scoped layout & touch rules (applied ONLY when isNativeApk() adds .capacitor-app on <html>) */
+html.capacitor-app,
+html.capacitor-app body {
+  overscroll-behavior: none;
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.capacitor-app .apk-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+html.capacitor-app .apk-safe-bottom {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+html.capacitor-app .apk-touch-target,
+html.capacitor-app .apk-shell button,
+html.capacitor-app .apk-shell select,
+html.capacitor-app .apk-shell a.apk-touch-target {
+  min-height: 44px;
+  touch-action: manipulation;
+}
